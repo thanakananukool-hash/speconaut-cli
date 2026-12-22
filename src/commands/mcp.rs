@@ -450,6 +450,166 @@ async fn execute_mcp_tool(
     }
 }
 
+fn mcp_resources_manifest() -> Vec<Value> {
+    vec![
+        json!({
+            "uri": "speconaut://docs/quickstart",
+            "name": "Speconaut CLI Quickstart",
+            "description": "Install commands (1-line, Homebrew, Cargo), auth, env vars, 5-cloud Vault overview, and top workflows.",
+            "mimeType": "text/markdown"
+        }),
+        json!({
+            "uri": "speconaut://docs/exit-codes",
+            "name": "Exit Codes & Idempotency",
+            "description": "Deterministic CLI exit codes (0/1/2/3/4), HTTP status mapping, and Idempotency-Key retry rules.",
+            "mimeType": "text/markdown"
+        }),
+        json!({
+            "uri": "speconaut://docs/scopes",
+            "name": "OAuth & API Key Scopes",
+            "description": "All 7 Speconaut CLI/API scopes and least-privilege profile recommendations.",
+            "mimeType": "text/markdown"
+        }),
+        json!({
+            "uri": "speconaut://docs/mcp-guardrails",
+            "name": "MCP Server Guardrails",
+            "description": "Read-only default, --allow-writes, --max-usd budget cap, and --store pinning rules.",
+            "mimeType": "text/markdown"
+        }),
+    ]
+}
+
+fn read_mcp_resource(uri: &str) -> Option<&'static str> {
+    match uri {
+        "speconaut://docs/quickstart" => Some(
+            "# Speconaut CLI Quickstart\n\n\
+## Install\n\
+- macOS / Linux (1-line fail-closed): `curl -fsSL https://www.speconaut.com/install.sh | sh`\n\
+- Windows (PowerShell): `irm https://www.speconaut.com/install.ps1 | iex`\n\
+- Homebrew (macOS & Linux): `brew tap thanakananukool-hash/speconaut-cli https://github.com/thanakananukool-hash/speconaut-cli && brew install speconaut`\n\
+- Cargo (from GitHub, not crates.io): `cargo install --git https://github.com/thanakananukool-hash/speconaut-cli`\n\
+- Self-update: `speconaut update --check` / `speconaut update`\n\n\
+## Auth & Environment\n\
+- Default API base: `https://api.speconaut.com` (HTTPS-only outside loopback)\n\
+- Interactive login: `speconaut login` (stores `sk_cli_...` in OS keychain)\n\
+- Headless/CI: set `SPECONAUT_API_KEY` (`sk_cli_...` or `sk_live_...`)\n\
+- Optional env vars: `SPECONAUT_API_BASE`, `SPECONAUT_PROFILE`, `SPECONAUT_STORE`\n\n\
+## Top 5 Workflows\n\
+1. Background removal: `speconaut tools run aidge-smart-matting --file product.png --cross-border-consent --max-usd 0.01 --out cutout.png`\n\
+2. OCR JSONL batch: `speconaut tools batch ocr jobs.jsonl --concurrency 4 --max-usd 0.50 --out-dir ./results`\n\
+3. Sync folder to 5-cloud Vault: `speconaut stores sync ./assets \"Agent Vault\" --dry-run`\n\
+4. Grounded Store Q&A: `speconaut stores search <store> \"query\"` / `speconaut stores ask <store> \"question\"`\n\
+5. Free quota cleanup: `speconaut stores delete <store> <art> --yes` / `speconaut stores history purge <store> --yes`\n\n\
+Docs: https://www.speconaut.com/cli/\n",
+        ),
+        "speconaut://docs/exit-codes" => Some(
+            "# Speconaut CLI Exit Codes & Idempotency\n\n\
+| Exit Code | Meaning | Typical HTTP Status |\n\
+|---|---|---|\n\
+| 0 | Success | 200 / 201 / 202 |\n\
+| 1 | API, network, or I/O error | 404 / 409 / 429 / 5xx |\n\
+| 2 | Authentication or scope error | 401 / 403 / 410 |\n\
+| 3 | Usage, validation, checksum, or `--max-usd` guardrail error | Local / 400 |\n\
+| 4 | Insufficient prepaid USD wallet balance | 402 |\n\n\
+## Safety & Retry Rules\n\
+- Always pass `--dry-run` before unfamiliar batch/tool runs.\n\
+- Pass `--max-usd <USD>` to enforce pre-run spend caps.\n\
+- `POST` mutations send `Idempotency-Key` (16-128 ASCII chars) so network retries never double-charge.\n\
+- Store full returns HTTP 409 (`store_quota_exceeded`) pre-run without charging.\n\
+- Pass `--auto-save false` to skip saving output to Cloud Vault for a single tool call.\n",
+        ),
+        "speconaut://docs/scopes" => Some(
+            "# Speconaut OAuth & API Key Scopes\n\n\
+| Scope | Purpose |\n\
+|---|---|\n\
+| `account:read` | Verify identity, wallet balance, and entitlements (`whoami`, `wallet`, `doctor`) |\n\
+| `ask:invoke` | Grounded Q&A over Vault stores (`ask`, `stores ask`) |\n\
+| `tools:invoke` | Submit, cancel, and run metered API tools (`tools run`, `tools batch`) |\n\
+| `jobs:read` | Read-only job status, logs, and results (`jobs list`, `jobs inspect`, `jobs result`) |\n\
+| `usage:read` | Inspect metered usage and CSV summaries (`usage`) |\n\
+| `stores:read` | List stores/files, inspect companion metadata, search Directory V3 |\n\
+| `stores:write` | Create/remove stores, upload/delete files, enrich metadata, compact Directory V3 |\n\n\
+Run `speconaut doctor --json` to inspect `scopes_ready` and `missing_recommended`.\n",
+        ),
+        "speconaut://docs/mcp-guardrails" => Some(
+            "# Speconaut MCP Server Guardrails\n\n\
+- **Read-only by default**: `speconaut mcp serve` exposes inspection tools freely and blocks metered/mutating calls (`speconaut_run_tool`, `speconaut_ask_store`, `speconaut_enrich_artifact_meta`) with `mcp_writes_disabled`.\n\
+- **Opt-in writes**: restart with `--allow-writes` to permit metered/mutating calls.\n\
+- **Budget cap**: add `--max-usd 0.10` to reject any `speconaut_run_tool` exceeding your USD cap before billing.\n\
+- **Store pinning**: add `--store <id-or-name>` to pin default Vault operations to one store.\n\
+- **No secret leakage**: authenticated requests enforce HTTPS (except loopback) with redirects disabled; pre-signed cloud transfers never send `Authorization`.\n",
+        ),
+        _ => None,
+    }
+}
+
+fn mcp_prompts_manifest() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "run-tool-safely",
+            "description": "Step-by-step safe workflow to inspect schema/pricing, check balance, and invoke a metered Speconaut tool under a budget cap.",
+            "arguments": [
+                { "name": "tool_id", "description": "Tool ID (e.g. aidge-smart-matting, ocr)", "required": false },
+                { "name": "max_usd", "description": "Maximum USD spend cap (e.g. 0.05)", "required": false }
+            ]
+        }),
+        json!({
+            "name": "search-and-answer-store",
+            "description": "Step-by-step grounded retrieval workflow over a Speconaut 5-cloud Vault store.",
+            "arguments": [
+                { "name": "question", "description": "Question to answer from stored files/metadata", "required": false },
+                { "name": "store", "description": "Target store ID or name/slug", "required": false }
+            ]
+        }),
+    ]
+}
+
+fn get_mcp_prompt(name: &str, args: &Value) -> Option<Value> {
+    match name {
+        "run-tool-safely" => {
+            let tool_id = args.get("tool_id").and_then(Value::as_str).unwrap_or("<tool_id>");
+            let max_usd = args.get("max_usd").and_then(Value::as_str).unwrap_or("0.05");
+            Some(json!({
+                "description": "Safely inspect and execute a metered Speconaut tool with a USD cap.",
+                "messages": [{
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": format!(
+                            "Execute Speconaut tool '{tool_id}' safely:\n\
+1. Call `speconaut_describe_tool` with `tool_id: \"{tool_id}\"` to verify required fields, limits, pricing, and whether `cross_border_consent: true` is needed.\n\
+2. Call `speconaut_whoami` to confirm wallet balance and scopes (`tools:invoke`).\n\
+3. Call `speconaut_run_tool` with `max_usd: {max_usd}` (note: requires MCP started with `--allow-writes`).\n\
+4. Report the job status, cost charged, and linked Cloud Vault artifact ID."
+                        )
+                    }
+                }]
+            }))
+        }
+        "search-and-answer-store" => {
+            let question = args.get("question").and_then(Value::as_str).unwrap_or("<question>");
+            let store = args.get("store").and_then(Value::as_str).unwrap_or("active store");
+            Some(json!({
+                "description": "Ground an answer using Speconaut Cloud Vault Directory V3 search and companion metadata.",
+                "messages": [{
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": format!(
+                            "Answer \"{question}\" using Speconaut store '{store}':\n\
+1. Call `speconaut_list_stores` to confirm the target store ID.\n\
+2. Call `speconaut_search_store` with key terms from the question.\n\
+3. Call `speconaut_get_artifact_meta` on the top matching artifact IDs to inspect `.meta.json`/`.meta.md`.\n\
+4. If deeper synthesis is needed and writes are enabled, call `speconaut_ask_store` and cite every source artifact returned."
+                        )
+                    }
+                }]
+            }))
+        }
+        _ => None,
+    }
+}
+
 async fn run_serve(ctx: &RuntimeContext, args: &McpServeArgs) -> Result<(), CliError> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -494,7 +654,11 @@ async fn run_serve(ctx: &RuntimeContext, args: &McpServeArgs) -> Result<(), CliE
                 "id": req_id,
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": { "tools": {} },
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                        "prompts": {}
+                    },
                     "serverInfo": {
                         "name": "speconaut-cli-mcp",
                         "version": env!("CARGO_PKG_VERSION"),
@@ -513,6 +677,65 @@ async fn run_serve(ctx: &RuntimeContext, args: &McpServeArgs) -> Result<(), CliE
                     "tools": mcp_tools_manifest(args.allow_writes)
                 }
             }),
+            "resources/list" => json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "resources": mcp_resources_manifest()
+                }
+            }),
+            "resources/read" => {
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+                if let Some(text) = read_mcp_resource(uri) {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "contents": [{
+                                "uri": uri,
+                                "mimeType": "text/markdown",
+                                "text": text
+                            }]
+                        }
+                    })
+                } else {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {
+                            "code": -32602,
+                            "message": format!("Unknown resource URI: {uri}")
+                        }
+                    })
+                }
+            }
+            "prompts/list" => json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "prompts": mcp_prompts_manifest()
+                }
+            }),
+            "prompts/get" => {
+                let pname = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let pargs = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                if let Some(prompt) = get_mcp_prompt(pname, &pargs) {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": prompt
+                    })
+                } else {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {
+                            "code": -32602,
+                            "message": format!("Unknown prompt: {pname}")
+                        }
+                    })
+                }
+            }
             "tools/call" => {
                 let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));

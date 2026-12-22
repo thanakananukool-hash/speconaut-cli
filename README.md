@@ -1,11 +1,22 @@
 # Speconaut Customer CLI (`speconaut`)
 
-Official Rust CLI for **Speconaut** — authenticate safely via browser device flow, verify wallet & scopes, run 56 metered API tools with cost guardrails, manage 5-cloud Vault stores & Directory V3 indexes, and expose a native stdio MCP server for AI agents.
+Official Rust CLI for **Speconaut** — authenticate safely via browser device flow, verify wallet & scopes, run 56 metered API tools with USD spend guardrails, manage 5-cloud Vault stores & Directory V3 indexes, self-update fail-closed, and expose a native stdio MCP server (12 tools, 4 resources, 2 prompts) for AI agents.
 
-- Docs & API Reference: https://www.speconaut.com/docs/#cli
+- Dedicated CLI & MCP Docs: https://www.speconaut.com/cli/
+- Machine-Readable Agent Index: https://www.speconaut.com/llms.txt
 - Custom API Base (default): `https://api.speconaut.com` (HTTPS-only outside loopback)
 
 ## Install
+
+### 1-Line Installer (macOS & Linux — auto-detects OS/arch, verifies `SHA256SUMS.txt`)
+```bash
+curl -fsSL https://www.speconaut.com/install.sh | sh
+```
+
+### 1-Line Installer (Windows PowerShell — verifies `SHA256SUMS.txt`)
+```powershell
+irm https://www.speconaut.com/install.ps1 | iex
+```
 
 ### Homebrew (macOS & Linux)
 ```bash
@@ -13,38 +24,70 @@ brew tap thanakananukool-hash/speconaut-cli https://github.com/thanakananukool-h
 brew install speconaut
 ```
 
-### Fail-closed installer script (verifies `SHA256SUMS.txt`)
-```bash
-SPECONAUT_RELEASE_URL="https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.1.0/speconaut-0.1.0-darwin-arm64.tar.gz" \
-  sh scripts/install-cli.sh
-```
-
-### From source (Cargo)
+### From Source (Cargo — GitHub, not crates.io)
 ```bash
 cargo install --git https://github.com/thanakananukool-hash/speconaut-cli
 ```
+
+### Check & Install Updates
+```bash
+speconaut update --check
+speconaut update
+```
+
+> **macOS preview note:** Prebuilt macOS binaries are currently unsigned preview builds until Apple Developer ID signing is enabled. If Gatekeeper prompts on first run, prefer installing from source with `cargo install --git https://github.com/thanakananukool-hash/speconaut-cli` or Homebrew.
 
 ## Quickstart
 
 ```bash
 speconaut login
-speconaut doctor
+speconaut doctor --json
 speconaut wallet
-speconaut tools describe aidge-smart-matting
-speconaut tools run ocr --file invoice.pdf --dry-run --max-usd 0.05
-speconaut tools batch ocr jobs.jsonl --concurrency 4 --max-usd 0.50
+speconaut tools describe aidge-smart-matting --curl
+speconaut tools run aidge-smart-matting --file product.png --cross-border-consent --max-usd 0.01 --out cutout.png
+speconaut tools batch ocr jobs.jsonl --concurrency 4 --max-usd 0.50 --out-dir ./results
 speconaut stores sync ./assets "Agent Vault" --dry-run
 speconaut jobs list --limit 20
 speconaut mcp config
 speconaut mcp serve --allow-writes --max-usd 0.10
 ```
 
+## Exit Codes
+
+| Exit Code | Meaning | Typical HTTP Status |
+|---|---|---|
+| `0` | Success | `200` / `201` / `202` |
+| `1` | API, network, or I/O error | `404` / `409` / `429` / `5xx` |
+| `2` | Authentication or scope error | `401` / `403` / `410` |
+| `3` | Usage, validation, checksum, or `--max-usd` guardrail error | Local / `400` |
+| `4` | Insufficient prepaid USD wallet balance | `402` |
+
+## OAuth & API Key Scopes
+
+| Scope | Purpose |
+|---|---|
+| `account:read` | Verify identity, wallet balance, and entitlements (`whoami`, `wallet`, `doctor`) |
+| `ask:invoke` | Grounded Q&A over Vault stores (`ask`, `stores ask`) |
+| `tools:invoke` | Submit, cancel, and run metered API tools (`tools run`, `tools batch`) |
+| `jobs:read` | Read-only job status, logs, and results (`jobs list`, `jobs inspect`, `jobs result`) |
+| `usage:read` | Inspect API/store metering history and CSV exports (`usage`) |
+| `stores:read` | List stores/files, inspect companion metadata, search Directory V3 |
+| `stores:write` | Create/remove stores, upload/delete files, enrich metadata, compact Directory V3 |
+
+## Native stdio MCP Server
+
+`speconaut mcp serve` starts in **read-only mode by default** (`--allow-writes` explicitly unlocks metered/mutating tools). It exposes:
+
+- **12 tools**: `speconaut_whoami`, `speconaut_list_tools`, `speconaut_describe_tool`, `speconaut_list_stores`, `speconaut_list_store_files`, `speconaut_search_store`, `speconaut_get_artifact_meta`, `speconaut_list_jobs`, `speconaut_inspect_job`, `speconaut_ask_store`, `speconaut_run_tool`, `speconaut_enrich_artifact_meta`
+- **4 resources**: `speconaut://docs/quickstart`, `speconaut://docs/exit-codes`, `speconaut://docs/scopes`, `speconaut://docs/mcp-guardrails`
+- **2 prompts**: `run-tool-safely`, `search-and-answer-store`
+
 ## Security Design
 
 - Credentials are stored in the OS keychain (with `0600` fallback warning advising `SPECONAUT_API_KEY` on headless CI/servers).
 - Authenticated API requests enforce HTTPS (plaintext `http://` allowed only for `localhost`, `127.0.0.1`, `[::1]`) and disable HTTP redirects (`Policy::none()`).
 - Pre-signed cloud upload/download transfers never include Speconaut `Authorization` headers.
-- `speconaut mcp serve` starts in read-only mode by default (`--allow-writes` explicitly unlocks metered/mutating tools).
+- Both installers and `speconaut update` verify `SHA256SUMS.txt` fail-closed and reject unsafe archive path entries.
 
 ## Release Matrix & Optional macOS Code Signing
 

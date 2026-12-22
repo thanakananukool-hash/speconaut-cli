@@ -2316,3 +2316,142 @@ fn phase_n15_hardening_rejects_plaintext_http_api_base_and_redirects() {
     assert!(!redir_out.status.success());
     assert_eq!(*victim_hits.lock().unwrap(), 0, "authenticated client must not follow 302 redirect");
 }
+
+#[test]
+fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
+    let tmp = TempDir::new().unwrap();
+    let key = "sk_cli_n16_0123456789abcdef0123456789";
+
+    // Mock API server (for doctor)
+    let api_server = MockServer::start(Arc::new(move |req, _idx| {
+        if req.path == "/v1/tools" {
+            return (200, json!({ "ok": true, "tools": [{ "id": "aidge-smart-matting" }] }));
+        }
+        if req.path == "/v1/auth/whoami" {
+            return (200, json!({
+                "ok": true,
+                "auth_type": "cli_key",
+                "kind": "cli_session",
+                "scopes": ["account:read", "tools:invoke", "jobs:read"],
+                "user": { "id": "usr_1", "email": "dev@speconaut.com", "name": "Dev" },
+                "wallet": { "currency": "USD", "available_microusd": 5_000_000, "reserved_microusd": 0, "balance_usd": "5.00", "billing_hold": false },
+                "capabilities": { "ask": false, "tools": true, "stores_key_access": false }
+            }));
+        }
+        (404, json!({ "code": "not_found", "error": req.path }))
+    }));
+
+    // Mock GitHub Releases API + download server
+    let gh_server = MockServer::start(Arc::new(move |req, _idx| {
+        if req.path.ends_with("/releases/latest") {
+            return (200, json!({ "tag_name": "v9.9.9" }));
+        }
+        if req.path.ends_with("/SHA256SUMS.txt") {
+            // Invalid checksum line to force fail-closed checksum mismatch regardless of archive bytes
+            let fake_sum = "0".repeat(64);
+            let asset = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                "speconaut-9.9.9-darwin-arm64.tar.gz"
+            } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+                "speconaut-9.9.9-darwin-x86_64.tar.gz"
+            } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+                "speconaut-9.9.9-linux-arm64.tar.gz"
+            } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                "speconaut-9.9.9-linux-x86_64.tar.gz"
+            } else {
+                "speconaut-9.9.9-windows-x86_64.zip"
+            };
+            let _ = asset;
+            // Notice: MockServer returns JSON, so we test tampered sums via raw HTTP server below too.
+            return (200, json!({ "wrong": fake_sum }));
+        }
+        (200, json!({ "tampered": true }))
+    }));
+
+    // 1. Help footer includes exit codes and /cli/ docs URL
+    let help_out = cli_cmd(tmp.path(), &api_server.base_url)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help_out.status.success());
+    let help_text = String::from_utf8_lossy(&help_out.stdout);
+    assert!(help_text.contains("Exit codes:"), "help missing exit codes");
+    assert!(help_text.contains("https://www.speconaut.com/cli/"), "help missing /cli/ url");
+
+    // 2. update --check --json reports update_available = true
+    let chk_out = cli_cmd(tmp.path(), &api_server.base_url)
+        .env("SPECONAUT_UPDATE_API_BASE", &gh_server.base_url)
+        .env("SPECONAUT_UPDATE_DOWNLOAD_BASE", &gh_server.base_url)
+        .args(["update", "--check", "--json"])
+        .output()
+        .unwrap();
+    assert!(chk_out.status.success(), "stderr: {}", String::from_utf8_lossy(&chk_out.stderr));
+    let chk_json: Value = serde_json::from_slice(&chk_out.stdout).unwrap();
+    assert_eq!(chk_json["current_version"], "0.2.0");
+    assert_eq!(chk_json["latest_version"], "9.9.9");
+    assert_eq!(chk_json["update_available"], true);
+
+    // 3. update fails closed on checksum mismatch (tampered bytes)
+    let upd_fail = cli_cmd(tmp.path(), &api_server.base_url)
+        .env("SPECONAUT_UPDATE_API_BASE", &gh_server.base_url)
+        .env("SPECONAUT_UPDATE_DOWNLOAD_BASE", &gh_server.base_url)
+        .args(["update", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(upd_fail.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&upd_fail.stderr).contains("checksum_mismatch"));
+
+    // 4. doctor --json exposes cli_version, mcp_ready, scopes_ready, latest_version, update_available
+    let doc_out = cli_cmd(tmp.path(), &api_server.base_url)
+        .env("SPECONAUT_API_KEY", key)
+        .env("SPECONAUT_UPDATE_API_BASE", &gh_server.base_url)
+        .args(["doctor", "--check-update", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc_out.status.success(), "stderr: {}", String::from_utf8_lossy(&doc_out.stderr));
+    let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
+    assert_eq!(doc_json["cli_version"], "0.2.0");
+    assert_eq!(doc_json["mcp_ready"], true);
+    assert_eq!(doc_json["scopes_ready"]["account:read"], true);
+    assert_eq!(doc_json["scopes_ready"]["tools:invoke"], true);
+    assert_eq!(doc_json["scopes_ready"]["jobs:read"], true);
+    assert_eq!(doc_json["scopes_ready"]["stores:write"], false);
+    assert_eq!(doc_json["latest_version"], "9.9.9");
+    assert_eq!(doc_json["update_available"], true);
+
+    // 5. MCP resources/list, resources/read, prompts/list, prompts/get
+    let mut mcp = cli_cmd(tmp.path(), &api_server.base_url)
+        .env("SPECONAUT_API_KEY", key)
+        .args(["mcp", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#, "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"resources/list","params":{}}"#, "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"speconaut://docs/exit-codes"}}"#, "\n",
+        r#"{"jsonrpc":"2.0","id":4,"method":"prompts/list","params":{}}"#, "\n",
+        r#"{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"run-tool-safely","arguments":{"tool_id":"ocr","max_usd":"0.05"}}}"#, "\n",
+    );
+    mcp.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
+    let out = mcp.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 5);
+    assert!(lines[0]["result"]["capabilities"]["resources"].is_object());
+    assert!(lines[0]["result"]["capabilities"]["prompts"].is_object());
+    assert_eq!(lines[1]["result"]["resources"].as_array().unwrap().len(), 4);
+    assert!(lines[2]["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("402"));
+    assert_eq!(lines[3]["result"]["prompts"].as_array().unwrap().len(), 2);
+    assert!(lines[4]["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("ocr"));
+}

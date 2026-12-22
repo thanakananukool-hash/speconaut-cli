@@ -1,13 +1,29 @@
+use std::cmp::Ordering;
 use std::time::Instant;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
+use crate::cli::DoctorArgs;
+use crate::commands::update::{compare_semver, fetch_latest_release_tag};
 use crate::commands::RuntimeContext;
 use crate::error::CliError;
 
-pub async fn run_doctor(ctx: &RuntimeContext) -> Result<(), CliError> {
+const ALL_SCOPES: &[&str] = &[
+    "account:read",
+    "ask:invoke",
+    "tools:invoke",
+    "jobs:read",
+    "usage:read",
+    "stores:read",
+    "stores:write",
+];
+
+pub async fn run_doctor(ctx: &RuntimeContext, args: &DoctorArgs) -> Result<(), CliError> {
     let mut checks: Vec<Value> = Vec::new();
     let mut all_ok = true;
+    let cli_version = env!("CARGO_PKG_VERSION");
+    let mut scopes_ready: Option<Map<String, Value>> = None;
+    let mut missing_recommended: Vec<String> = Vec::new();
 
     // 1. API Reachability & 56 Tools Catalog
     let t0 = Instant::now();
@@ -53,6 +69,16 @@ pub async fn run_doctor(ctx: &RuntimeContext) -> Result<(), CliError> {
 
             match ctx.api.whoami(&token).await {
                 Ok(who) => {
+                    let mut ready_map = Map::new();
+                    for scope in ALL_SCOPES {
+                        let present = who.scopes.iter().any(|s| s == scope);
+                        ready_map.insert((*scope).to_string(), json!(present));
+                        if !present {
+                            missing_recommended.push((*scope).to_string());
+                        }
+                    }
+                    scopes_ready = Some(ready_map);
+
                     let has_stores_read = who.scopes.iter().any(|s| s == "stores:read")
                         || who.capabilities.stores_key_access;
                     checks.push(json!({
@@ -149,19 +175,65 @@ pub async fn run_doctor(ctx: &RuntimeContext) -> Result<(), CliError> {
         }
     }
 
-    let summary = json!({
-        "ok": all_ok,
-        "api_base": ctx.api.base_url(),
-        "profile": ctx.profile,
-        "checks": checks,
-    });
+    let should_check_update = args.check_update
+        || std::env::var("SPECONAUT_CHECK_UPDATES").ok().as_deref() == Some("1")
+        || std::env::var("SPECONAUT_UPDATE_API_BASE").is_ok();
+    let mut latest_version: Option<String> = None;
+    let mut update_available: Option<bool> = None;
+    if should_check_update {
+        match fetch_latest_release_tag().await {
+            Ok(tag) => {
+                let latest = tag.strip_prefix('v').unwrap_or(&tag).to_string();
+                let avail = compare_semver(cli_version, &latest) == Ordering::Less;
+                latest_version = Some(latest.clone());
+                update_available = Some(avail);
+                checks.push(json!({
+                    "name": "cli_version",
+                    "status": if avail { "warn" } else { "ok" },
+                    "current_version": cli_version,
+                    "latest_version": latest,
+                    "update_available": avail,
+                }));
+            }
+            Err(err) => {
+                checks.push(json!({
+                    "name": "cli_version",
+                    "status": "warn",
+                    "current_version": cli_version,
+                    "error_code": err.code(),
+                    "message": err.to_string(),
+                }));
+            }
+        }
+    }
+
+    let mut summary_obj = Map::new();
+    summary_obj.insert("ok".into(), json!(all_ok));
+    summary_obj.insert("cli_version".into(), json!(cli_version));
+    summary_obj.insert("mcp_ready".into(), json!(true));
+    summary_obj.insert("api_base".into(), json!(ctx.api.base_url()));
+    summary_obj.insert("profile".into(), json!(ctx.profile));
+    if let Some(sr) = scopes_ready {
+        summary_obj.insert("scopes_ready".into(), Value::Object(sr));
+        summary_obj.insert("missing_recommended".into(), json!(missing_recommended));
+    } else {
+        summary_obj.insert("scopes_ready".into(), Value::Null);
+    }
+    if let Some(lv) = latest_version {
+        summary_obj.insert("latest_version".into(), json!(lv));
+    }
+    if let Some(ua) = update_available {
+        summary_obj.insert("update_available".into(), json!(ua));
+    }
+    summary_obj.insert("checks".into(), Value::Array(checks));
+    let summary = Value::Object(summary_obj);
 
     if ctx.json {
         println!("{}", serde_json::to_string_pretty(&summary).unwrap());
         return Ok(());
     }
 
-    println!("Speconaut CLI Doctor ({})", ctx.api.base_url());
+    println!("Speconaut CLI v{cli_version} Doctor ({})", ctx.api.base_url());
     for item in summary.get("checks").and_then(Value::as_array).unwrap_or(&vec![]) {
         let name = item.get("name").and_then(Value::as_str).unwrap_or("check");
         let st = item
@@ -232,6 +304,20 @@ pub async fn run_doctor(ctx: &RuntimeContext) -> Result<(), CliError> {
                     .and_then(Value::as_str)
                     .unwrap_or("auto (nearest)")
             ),
+            "cli_version" => {
+                if let Some(lv) = item.get("latest_version").and_then(Value::as_str) {
+                    if item.get("update_available").and_then(Value::as_bool) == Some(true) {
+                        println!("[{st}] CLI v{cli_version} — update available: v{lv} (run `speconaut update`)");
+                    } else {
+                        println!("[{st}] CLI v{cli_version} (up to date)");
+                    }
+                } else {
+                    println!(
+                        "[{st}] CLI v{cli_version} — update check skipped: {}",
+                        item.get("message").and_then(Value::as_str).unwrap_or("-")
+                    );
+                }
+            }
             _ => {}
         }
     }

@@ -39,7 +39,8 @@ pub async fn dispatch(cli: Cli) -> Result<(), CliError> {
         Commands::Config(args) => commands::config::run_config(&mut ctx, &args.action).await,
         Commands::Wallet => commands::config::run_wallet(&ctx).await,
         Commands::Mcp(args) => commands::mcp::run_mcp(&ctx, &args.action).await,
-        Commands::Doctor => commands::doctor::run_doctor(&ctx).await,
+        Commands::Doctor(args) => commands::doctor::run_doctor(&ctx, args).await,
+        Commands::Update(args) => commands::update::run_update(&ctx, args).await,
         Commands::Completions(_) => Ok(()),
     }
 }

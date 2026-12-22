@@ -7,7 +7,8 @@ use clap_complete::Shell;
 #[command(
     name = "speconaut",
     version,
-    about = "Speconaut Customer CLI — authenticate, verify wallet & scopes, ask AI, and run tools."
+    about = "Speconaut Customer CLI — authenticate, verify wallet & scopes, ask AI, and run tools.",
+    after_help = "Exit codes:\n  0  Success\n  1  API, network, or I/O error\n  2  Authentication or scope error (HTTP 401/403/410)\n  3  Usage, validation, checksum, or budget guardrail error\n  4  Insufficient prepaid USD wallet balance (HTTP 402)\n\nEnvironment:\n  SPECONAUT_API_KEY   Bearer token (sk_cli_... or sk_live_...)\n  SPECONAUT_API_BASE  API base URL (default: https://api.speconaut.com)\n  SPECONAUT_PROFILE   Default credential/config profile\n  SPECONAUT_STORE     Default Store ID or name/slug\n\nDocs & 1-line installer: https://www.speconaut.com/cli/"
 )]
 pub struct Cli {
     /// Output machine-readable JSON to stdout (and structured JSON errors to stderr).
@@ -57,7 +58,9 @@ pub enum Commands {
     /// Run a native stdio MCP server for AI agents (Claude Code, Cursor, Antigravity).
     Mcp(McpArgs),
     /// Check API reachability, auth scopes, wallet balance, and Store readiness.
-    Doctor,
+    Doctor(DoctorArgs),
+    /// Check for and install CLI updates from GitHub Releases with SHA-256 verification.
+    Update(UpdateArgs),
     /// Generate shell completions script.
     Completions(CompletionsArgs),
 }
@@ -842,6 +845,28 @@ pub struct StoreDeleteArgs {
     /// Skip interactive confirmation prompt (required in non-interactive shells).
     #[arg(short = 'y', long)]
     pub yes: bool,
+}
+
+#[derive(Debug, Args, Default, Clone)]
+pub struct DoctorArgs {
+    /// Query GitHub Releases to check whether a newer CLI version is available.
+    #[arg(long)]
+    pub check_update: bool,
+}
+
+#[derive(Debug, Args, Default, Clone)]
+pub struct UpdateArgs {
+    /// Check whether a newer GitHub Release exists without modifying the binary.
+    #[arg(long)]
+    pub check: bool,
+
+    /// Install a specific release tag (e.g. v0.2.0 or 0.2.0).
+    #[arg(long, value_name = "TAG")]
+    pub version: Option<String>,
+
+    /// Reinstall even when already running the target version.
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]

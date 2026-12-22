@@ -233,7 +233,7 @@ jobs:
           cat > Formula/speconaut.rb <<EOF
           class Speconaut < Formula
             desc "Speconaut Customer CLI — 56 metered API tools, 5-cloud Vault, Directory V3 & MCP server"
-            homepage "https://www.speconaut.com/docs/#cli"
+            homepage "https://www.speconaut.com/cli/"
             version "${VERSION}"
             license "Apache-2.0"
 
@@ -287,12 +287,14 @@ jobs:
             "## Speconaut Customer CLI ${TAG}" \
             "" \
             "- Prebuilt binaries for macOS (arm64, x86_64), Linux (x86_64, arm64), and Windows (x86_64)" \
-            "- SHA-256 checksums in \`SHA256SUMS.txt\` (verified by \`scripts/install-cli.sh\` fail-closed)" \
+            "- 1-line installer (macOS/Linux): \`curl -fsSL https://www.speconaut.com/install.sh | sh\`" \
+            "- 1-line installer (Windows PowerShell): \`irm https://www.speconaut.com/install.ps1 | iex\`" \
+            "- SHA-256 checksums in \`SHA256SUMS.txt\` (verified fail-closed by installers and \`speconaut update\`)" \
             "- Multi-platform Homebrew formula in \`Formula/speconaut.rb\`" \
             "" \
             "> **macOS note:** ${MAC_NOTE}" \
             "" \
-            "Docs: https://www.speconaut.com/docs/#cli")"
+            "Docs: https://www.speconaut.com/cli/")"
 
           ASSETS=(
             "dist/speconaut-${VERSION}-darwin-arm64.tar.gz"

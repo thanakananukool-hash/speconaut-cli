@@ -6,6 +6,7 @@ pub mod jobs;
 pub mod mcp;
 pub mod stores;
 pub mod tools;
+pub mod update;
 pub mod usage;
 
 use std::path::PathBuf;
