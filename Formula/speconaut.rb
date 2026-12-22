@@ -1,28 +1,28 @@
 class Speconaut < Formula
   desc "Speconaut Customer CLI — 56 metered API tools, 5-cloud Vault, Directory V3 & MCP server"
-  homepage "https://www.speconaut.com/docs/#cli"
-  version "0.1.0"
+  homepage "https://www.speconaut.com/cli/"
+  version "0.2.0"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.1.0/speconaut-0.1.0-darwin-arm64.tar.gz"
-      sha256 "cb484410453d4671e530a1656e15de5310d0a14984218d6bd3388aed821371a7"
+      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.2.0/speconaut-0.2.0-darwin-arm64.tar.gz"
+      sha256 "247260cd77aa4a92b6ab9cc307db617ef69f8566680221a39b5c4e887f67830c"
     end
     on_intel do
-      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.1.0/speconaut-0.1.0-darwin-x86_64.tar.gz"
-      sha256 "1b62087b4fb5223f69aa5c1303ef7ccfc9fef31df00c335e2e27af7f6f9686a6"
+      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.2.0/speconaut-0.2.0-darwin-x86_64.tar.gz"
+      sha256 "022f90b671942de09d49d4e1b2f04f7e8fa2ffc5a84aa39dd6d284e058858221"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.1.0/speconaut-0.1.0-linux-arm64.tar.gz"
-      sha256 "f57104fe5cd496b24cf2d762ab16400d8e6558725f2beacbb6765c30f1c6d32c"
+      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.2.0/speconaut-0.2.0-linux-arm64.tar.gz"
+      sha256 "452b84c3f210ec526ff7fda104c1d52e53b67d07147fd935a68c67b5a170aee5"
     end
     on_intel do
-      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.1.0/speconaut-0.1.0-linux-x86_64.tar.gz"
-      sha256 "8040c7ec5ac2752e9eac4a533dabbec5a02321276e0a1ad4074086845d3dc4cd"
+      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.2.0/speconaut-0.2.0-linux-x86_64.tar.gz"
+      sha256 "6f6bff650218d0a8c9c807b456c5eba35943995bac2249e86c8fedf947a2e493"
     end
   end
 
