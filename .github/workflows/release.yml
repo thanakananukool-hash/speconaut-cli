@@ -1,0 +1,328 @@
+name: Release CLI Matrix
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing or new release tag (defaults to v<Cargo.toml version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            asset: darwin-arm64
+            ext: tar.gz
+            bin: speconaut
+            run_tests: true
+          - os: macos-14
+            target: x86_64-apple-darwin
+            asset: darwin-x86_64
+            ext: tar.gz
+            bin: speconaut
+            run_tests: false
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            asset: linux-x86_64
+            ext: tar.gz
+            bin: speconaut
+            run_tests: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: linux-arm64
+            ext: tar.gz
+            bin: speconaut
+            run_tests: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: windows-x86_64
+            ext: zip
+            bin: speconaut.exe
+            run_tests: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          CARGO_VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
+          if [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${CARGO_VERSION}"
+          fi
+          TAG_VER="${TAG#v}"
+          if [[ "$TAG_VER" != "$CARGO_VERSION" ]]; then
+            echo "Error: Tag version ($TAG_VER) does not match Cargo.toml ($CARGO_VERSION)." >&2
+            exit 1
+          fi
+          echo "version=${CARGO_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Run tests
+        if: matrix.run_tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Code sign & notarize macOS binary (optional)
+        if: startsWith(matrix.asset, 'darwin-')
+        shell: bash
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -z "${APPLE_CERTIFICATE_P12:-}" ]]; then
+            echo "Skipping macOS signing (APPLE_CERTIFICATE_P12 secret not set)."
+            exit 0
+          fi
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin }}"
+          KEYCHAIN="$RUNNER_TEMP/speconaut-signing.keychain-db"
+          KC_PASS="$(openssl rand -hex 24)"
+          CERT_FILE="$RUNNER_TEMP/speconaut-cert.p12"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$CERT_FILE"
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security import "$CERT_FILE" -P "$APPLE_CERTIFICATE_PASSWORD" -k "$KEYCHAIN" -T /usr/bin/codesign
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN"
+          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$BIN"
+          codesign --verify --strict --verbose=2 "$BIN"
+          if [[ -n "$APPLE_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
+            ZIP_NOTARY="$RUNNER_TEMP/speconaut-notary.zip"
+            ditto -c -k --keepParent "$BIN" "$ZIP_NOTARY"
+            xcrun notarytool submit "$ZIP_NOTARY" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait
+          fi
+
+      - name: Cleanup temporary macOS keychain
+        if: always() && startsWith(matrix.asset, 'darwin-')
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/speconaut-cert.p12" "$RUNNER_TEMP/speconaut-notary.zip"
+          security delete-keychain "$RUNNER_TEMP/speconaut-signing.keychain-db" 2>/dev/null || true
+
+      - name: Package archive (Unix)
+        if: matrix.ext == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist
+          ARCHIVE="speconaut-${{ steps.ver.outputs.version }}-${{ matrix.asset }}.tar.gz"
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$STAGE/${{ matrix.bin }}"
+          chmod 0755 "$STAGE/${{ matrix.bin }}"
+          tar -czf "dist/${ARCHIVE}" -C "$STAGE" "${{ matrix.bin }}"
+          if command -v shasum >/dev/null 2>&1; then
+            SUM="$(shasum -a 256 "dist/${ARCHIVE}" | awk '{print $1}')"
+          else
+            SUM="$(sha256sum "dist/${ARCHIVE}" | awk '{print $1}')"
+          fi
+          printf '%s  %s\n' "$SUM" "$ARCHIVE" > "dist/${ARCHIVE}.sha256"
+
+      - name: Package archive (Windows)
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $archive = "speconaut-${{ steps.ver.outputs.version }}-${{ matrix.asset }}.zip"
+          $stage = Join-Path $env:RUNNER_TEMP "speconaut-stage"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" (Join-Path $stage "${{ matrix.bin }}")
+          Compress-Archive -Path (Join-Path $stage "${{ matrix.bin }}") -DestinationPath "dist/$archive" -Force
+          $sum = (Get-FileHash -Algorithm SHA256 "dist/$archive").Hash.ToLower()
+          Set-Content -Path "dist/$archive.sha256" -Value "$sum  $archive" -NoNewline -Encoding ascii
+          Add-Content -Path "dist/$archive.sha256" -Value "`n" -NoNewline -Encoding ascii
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speconaut-${{ matrix.asset }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish Release & Homebrew Formula
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Build SHA256SUMS.txt & verify archives
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          CARGO_VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
+          if [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${CARGO_VERSION}"
+          fi
+          echo "VERSION=${CARGO_VERSION}" >> "$GITHUB_ENV"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+          cd dist
+          LC_ALL=C cat ./*.sha256 | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          for asset in darwin-arm64.tar.gz darwin-x86_64.tar.gz linux-x86_64.tar.gz linux-arm64.tar.gz windows-x86_64.zip; do
+            test -f "speconaut-${CARGO_VERSION}-${asset}"
+          done
+
+      - name: Generate multi-platform Homebrew Formula
+        shell: bash
+        run: |
+          set -euo pipefail
+          lookup() { awk -v f="$1" '$2 == f { print $1; exit }' dist/SHA256SUMS.txt; }
+          DARWIN_ARM="speconaut-${VERSION}-darwin-arm64.tar.gz"
+          DARWIN_AMD="speconaut-${VERSION}-darwin-x86_64.tar.gz"
+          LINUX_ARM="speconaut-${VERSION}-linux-arm64.tar.gz"
+          LINUX_AMD="speconaut-${VERSION}-linux-x86_64.tar.gz"
+          REPO="${GITHUB_REPOSITORY}"
+
+          mkdir -p Formula
+          cat > Formula/speconaut.rb <<EOF
+          class Speconaut < Formula
+            desc "Speconaut Customer CLI — 56 metered API tools, 5-cloud Vault, Directory V3 & MCP server"
+            homepage "https://www.speconaut.com/docs/#cli"
+            version "${VERSION}"
+            license "Apache-2.0"
+
+            on_macos do
+              on_arm do
+                url "https://github.com/${REPO}/releases/download/${TAG}/${DARWIN_ARM}"
+                sha256 "$(lookup "$DARWIN_ARM")"
+              end
+              on_intel do
+                url "https://github.com/${REPO}/releases/download/${TAG}/${DARWIN_AMD}"
+                sha256 "$(lookup "$DARWIN_AMD")"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "https://github.com/${REPO}/releases/download/${TAG}/${LINUX_ARM}"
+                sha256 "$(lookup "$LINUX_ARM")"
+              end
+              on_intel do
+                url "https://github.com/${REPO}/releases/download/${TAG}/${LINUX_AMD}"
+                sha256 "$(lookup "$LINUX_AMD")"
+              end
+            end
+
+            def install
+              bin.install "speconaut"
+            end
+
+            test do
+              assert_match "speconaut", shell_output("#{bin}/speconaut --version")
+            end
+          end
+          EOF
+          cp Formula/speconaut.rb dist/speconaut.rb
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_APPLE_CERT" == "true" ]]; then
+            MAC_NOTE="macOS binaries are Developer ID signed (and notarized when Apple ID credentials are configured)."
+          else
+            MAC_NOTE="macOS binaries in this release are unsigned preview builds (Gatekeeper may warn). You can also install from source with \`cargo install --git https://github.com/${GITHUB_REPOSITORY}\`."
+          fi
+
+          NOTES="$(printf '%s\n' \
+            "## Speconaut Customer CLI ${TAG}" \
+            "" \
+            "- Prebuilt binaries for macOS (arm64, x86_64), Linux (x86_64, arm64), and Windows (x86_64)" \
+            "- SHA-256 checksums in \`SHA256SUMS.txt\` (verified by \`scripts/install-cli.sh\` fail-closed)" \
+            "- Multi-platform Homebrew formula in \`Formula/speconaut.rb\`" \
+            "" \
+            "> **macOS note:** ${MAC_NOTE}" \
+            "" \
+            "Docs: https://www.speconaut.com/docs/#cli")"
+
+          ASSETS=(
+            "dist/speconaut-${VERSION}-darwin-arm64.tar.gz"
+            "dist/speconaut-${VERSION}-darwin-x86_64.tar.gz"
+            "dist/speconaut-${VERSION}-linux-x86_64.tar.gz"
+            "dist/speconaut-${VERSION}-linux-arm64.tar.gz"
+            "dist/speconaut-${VERSION}-windows-x86_64.zip"
+            "dist/SHA256SUMS.txt"
+            "dist/speconaut.rb"
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "Speconaut CLI ${TAG}" \
+              --notes "$NOTES"
+          fi
+
+      - name: Commit updated Homebrew formula to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout main
+          git pull --ff-only origin main
+          cp dist/speconaut.rb Formula/speconaut.rb
+          if [[ -n "$(git status --porcelain Formula/speconaut.rb)" ]]; then
+            git add Formula/speconaut.rb
+            git commit -m "chore(homebrew): update Formula/speconaut.rb for ${TAG}"
+            git push origin main
+          else
+            echo "Formula/speconaut.rb is already up to date."
+          fi
