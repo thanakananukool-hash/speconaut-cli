@@ -22,18 +22,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-latest
             target: aarch64-apple-darwin
             asset: darwin-arm64
             ext: tar.gz
             bin: speconaut
             run_tests: true
-          - os: macos-15
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             asset: darwin-x86_64
             ext: tar.gz
             bin: speconaut
-            run_tests: false
+            run_tests: true
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             asset: linux-x86_64
