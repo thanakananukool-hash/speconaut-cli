@@ -417,10 +417,12 @@ pub enum StoresSubcommand {
     Enrich(StoreEnrichArgs),
     /// Stream artifact bytes to stdout or inspect inline (requires stores:read).
     Cat(StoreCatArgs),
-    /// Search a store's indexed Directory V3 catalog.
+    /// Search a store's indexed Directory V3 catalog (requires explicit <STORE_ID>).
     Search(StoreSearchArgs),
-    /// Ask questions grounded in a specific store (requires ask:invoke + stores:read).
+    /// Ask questions grounded in a specific store (requires explicit <STORE_ID>, ask:invoke + stores:read).
     Ask(StoreAskArgs),
+    /// Backfill companion .meta.json/.meta.md and Directory V3 entries for legacy store artifacts (requires explicit <STORE_ID>).
+    Backfill(StoreBackfillArgs),
     /// Download an artifact from a store via a signed transfer URL.
     Download(StoreDownloadArgs),
     /// Permanently soft-delete artifacts from a store and reclaim storage ($0.00 free).
@@ -790,26 +792,58 @@ pub struct StoreUploadArgs {
 
 #[derive(Debug, Args)]
 pub struct StoreSearchArgs {
-    /// Target store identifier.
+    /// Target store identifier (required; no implicit active_store fallback).
     pub store_id: String,
 
-    /// Search query terms.
-    #[arg(required = true, num_args = 1..)]
+    /// Search query terms (may be empty when using --location/--tool/--category filters).
+    #[arg(num_args = 0..)]
     pub query: Vec<String>,
 
     /// Maximum search hits to return.
     #[arg(long, default_value_t = 24, value_name = "N")]
     pub limit: u32,
+
+    /// Filter by storage location Country · City (e.g. singapore, jurong, virginia, edge).
+    #[arg(long, value_name = "LOCATION")]
+    pub location: Option<String>,
+
+    /// Filter by tool identifier (e.g. ocr, aidge-smart-matting).
+    #[arg(long, value_name = "TOOL_ID")]
+    pub tool: Option<String>,
+
+    /// Filter by media category (e.g. image, pdf, document, structured).
+    #[arg(long, value_name = "CATEGORY")]
+    pub category: Option<String>,
+
+    /// Include deleted deliverable history records.
+    #[arg(long)]
+    pub include_deleted: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct StoreAskArgs {
-    /// Target store identifier.
+    /// Target store identifier (required; no implicit active_store fallback).
     pub store_id: String,
 
-    /// Question to ask about the store contents.
+    /// Question to ask about the store contents (pass '-' to read from stdin).
     #[arg(required = true, num_args = 1..)]
     pub question: Vec<String>,
+
+    /// Filter retrieval to a storage location Country · City (e.g. singapore, jurong, virginia, edge).
+    #[arg(long, value_name = "LOCATION")]
+    pub location: Option<String>,
+
+    /// Filter retrieval to a specific tool identifier.
+    #[arg(long, value_name = "TOOL_ID")]
+    pub tool: Option<String>,
+
+    /// Optional JSON conversation context file (<= 48 KB).
+    #[arg(long, value_name = "PATH")]
+    pub context_file: Option<PathBuf>,
+
+    /// Print retrieval diagnostics (answer_mode, directory_route, query_plan, hit scores, latency, tokens).
+    #[arg(long)]
+    pub explain: bool,
 
     /// Explicit Idempotency-Key header (auto-generated if omitted).
     #[arg(long, value_name = "KEY")]
@@ -818,6 +852,20 @@ pub struct StoreAskArgs {
     /// Number of retries on transient 502/503/504 or network error with the same Idempotency-Key.
     #[arg(long, default_value_t = 1, value_name = "N")]
     pub retries: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct StoreBackfillArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+
+    /// Maximum artifacts to inspect in this backfill pass (1-200).
+    #[arg(long, default_value_t = 100, value_name = "N")]
+    pub limit: u32,
+
+    /// Report which legacy artifacts lack companion metadata without writing changes.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]

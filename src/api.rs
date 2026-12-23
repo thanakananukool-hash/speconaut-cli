@@ -929,32 +929,82 @@ impl ApiClient {
             .map_err(|e| CliError::Network(format!("Failed reading downloaded bytes: {e}")))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn search_store(
         &self,
         token: &SecretToken,
         store_id: &str,
         query: &str,
         limit: u32,
+        location: Option<&str>,
+        tool: Option<&str>,
+        category: Option<&str>,
+        include_deleted: bool,
     ) -> Result<Value, CliError> {
+        let mut body = serde_json::Map::new();
+        body.insert("query".into(), json!(query));
+        body.insert("limit".into(), json!(limit));
+        if let Some(loc) = location.filter(|s| !s.trim().is_empty()) {
+            body.insert("location".into(), json!(loc.trim()));
+        }
+        if let Some(t) = tool.filter(|s| !s.trim().is_empty()) {
+            body.insert("tool".into(), json!(t.trim()));
+        }
+        if let Some(c) = category.filter(|s| !s.trim().is_empty()) {
+            body.insert("category".into(), json!(c.trim()));
+        }
+        if include_deleted {
+            body.insert("include_deleted".into(), json!(true));
+        }
         self.post_json_authed(
             token,
             &format!("/v1/stores/{store_id}/directory/search"),
-            &json!({ "query": query, "limit": limit }),
+            &Value::Object(body),
         )
         .await
     }
 
+    pub async fn backfill_store_meta(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        limit: u32,
+        dry_run: bool,
+    ) -> Result<Value, CliError> {
+        self.post_json_authed(
+            token,
+            &format!("/v1/stores/{store_id}/backfill-meta"),
+            &json!({ "limit": limit, "dry_run": dry_run }),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub async fn ask_store(
         &self,
         token: &SecretToken,
         store_id: &str,
         question: &str,
+        location: Option<&str>,
+        tool: Option<&str>,
+        conversation_context: Option<&Value>,
         idempotency_key: &str,
         max_retries: u32,
     ) -> Result<Value, CliError> {
         let mut attempt: u32 = 0;
         let path = format!("/v1/stores/{store_id}/ask");
-        let body = json!({ "question": question });
+        let mut body_map = serde_json::Map::new();
+        body_map.insert("question".into(), json!(question));
+        if let Some(loc) = location.filter(|s| !s.trim().is_empty()) {
+            body_map.insert("location".into(), json!(loc.trim()));
+        }
+        if let Some(t) = tool.filter(|s| !s.trim().is_empty()) {
+            body_map.insert("tool".into(), json!(t.trim()));
+        }
+        if let Some(ctx_val) = conversation_context {
+            body_map.insert("conversation_context".into(), ctx_val.clone());
+        }
+        let body = Value::Object(body_map);
         loop {
             let send_res = self
                 .http

@@ -2386,7 +2386,7 @@ fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
         .unwrap();
     assert!(chk_out.status.success(), "stderr: {}", String::from_utf8_lossy(&chk_out.stderr));
     let chk_json: Value = serde_json::from_slice(&chk_out.stdout).unwrap();
-    assert_eq!(chk_json["current_version"], "0.2.0");
+    assert_eq!(chk_json["current_version"], "0.3.0");
     assert_eq!(chk_json["latest_version"], "9.9.9");
     assert_eq!(chk_json["update_available"], true);
 
@@ -2409,7 +2409,7 @@ fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
         .unwrap();
     assert!(doc_out.status.success(), "stderr: {}", String::from_utf8_lossy(&doc_out.stderr));
     let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
-    assert_eq!(doc_json["cli_version"], "0.2.0");
+    assert_eq!(doc_json["cli_version"], "0.3.0");
     assert_eq!(doc_json["mcp_ready"], true);
     assert_eq!(doc_json["scopes_ready"]["account:read"], true);
     assert_eq!(doc_json["scopes_ready"]["tools:invoke"], true);
@@ -2454,4 +2454,114 @@ fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
         .as_str()
         .unwrap()
         .contains("ocr"));
+}
+
+#[test]
+fn phase_n17_strict_store_id_location_explain_context_stdin_and_backfill() {
+    let tmp = TempDir::new().unwrap();
+    let key = "sk_cli_n17_0123456789abcdef0123456789";
+    let store_id = "store_0123456789abcdef01234567";
+
+    let server = MockServer::start(Arc::new(move |req, _idx| {
+        if req.path == format!("/v1/stores/{store_id}/directory/search") {
+            let b: Value = serde_json::from_str(&req.body).unwrap_or(json!({}));
+            return (200, json!({
+                "ok": true,
+                "hits": [{
+                    "artifact_id": "art_sg_01",
+                    "title": "promo-watch.jpg",
+                    "filename": "promo-watch.jpg",
+                    "storage_location": "Singapore · Singapore",
+                    "score": 182.5,
+                    "echo_location": b["location"],
+                    "echo_tool": b["tool"],
+                    "echo_include_deleted": b["include_deleted"],
+                }]
+            }));
+        }
+        if req.path == format!("/v1/stores/{store_id}/ask") {
+            let b: Value = serde_json::from_str(&req.body).unwrap_or(json!({}));
+            return (200, json!({
+                "ok": true,
+                "answer": format!("Found in Singapore for: {}", b["question"].as_str().unwrap_or("")),
+                "answer_mode": "llm_grounded",
+                "directory_route": "direct_r2_v3",
+                "query_plan": { "applied": true, "normalized_query": "watch banner" },
+                "v3_directory_hits": [{ "artifact_id": "art_sg_01", "storage_location": "Singapore · Singapore", "score": 182.5 }],
+                "citations": [{ "artifact_id": "art_sg_01", "filename": "promo-watch.jpg", "storage_location": "Singapore · Singapore" }],
+                "usage": { "charge_usd": "0.000400", "total_tokens": 920 },
+                "echo_location": b["location"],
+                "echo_context": b["conversation_context"],
+            }));
+        }
+        if req.path == format!("/v1/stores/{store_id}/backfill-meta") {
+            let b: Value = serde_json::from_str(&req.body).unwrap_or(json!({}));
+            return (200, json!({
+                "ok": true,
+                "store_id": store_id,
+                "dry_run": b["dry_run"],
+                "scanned": 5,
+                "already_indexed": 3,
+                "missing_count": 2,
+                "backfilled_count": 0,
+                "failed_count": 0,
+                "directory_generation_id": Value::Null,
+            }));
+        }
+        (404, json!({ "code": "not_found", "error": req.path }))
+    }));
+
+    // 1. stores search with --location, --tool, --include-deleted prints LOCATION column (no vendor name)
+    let search_out = cli_cmd(tmp.path(), &server.base_url)
+        .env("SPECONAUT_API_KEY", key)
+        .args(["stores", "search", store_id, "watch", "--location", "singapore", "--tool", "ai-image-generate", "--include-deleted"])
+        .output()
+        .unwrap();
+    assert!(search_out.status.success(), "stderr: {}", String::from_utf8_lossy(&search_out.stderr));
+    let search_stdout = String::from_utf8_lossy(&search_out.stdout);
+    assert!(search_stdout.contains("LOCATION"));
+    assert!(search_stdout.contains("Singapore · Singapore"));
+    assert!(!search_stdout.to_lowercase().contains("alibaba"));
+
+    // 2. stores ask with --location --explain renders [Singapore · Singapore] and Explain diagnostics
+    let ask_out = cli_cmd(tmp.path(), &server.base_url)
+        .env("SPECONAUT_API_KEY", key)
+        .args(["stores", "ask", store_id, "Find watch banner", "--location", "singapore", "--explain"])
+        .output()
+        .unwrap();
+    assert!(ask_out.status.success(), "stderr: {}", String::from_utf8_lossy(&ask_out.stderr));
+    let ask_stdout = String::from_utf8_lossy(&ask_out.stdout);
+    assert!(ask_stdout.contains("[Singapore · Singapore]"));
+    assert!(ask_stdout.contains("Explain:"));
+    assert!(ask_stdout.contains("direct_r2_v3"));
+    assert!(ask_stdout.contains("query_plan=true (watch banner)"));
+
+    // 3. stores ask with '-' stdin and --context-file forwards conversation_context
+    let ctx_path = tmp.path().join("ctx.json");
+    fs::write(&ctx_path, r#"{"version":1,"previous":{"user":"hi","assistant":"hello"}}"#).unwrap();
+    let mut ask_stdin = cli_cmd(tmp.path(), &server.base_url)
+        .env("SPECONAUT_API_KEY", key)
+        .args(["stores", "ask", store_id, "--context-file", ctx_path.to_str().unwrap(), "--json", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    ask_stdin.stdin.as_mut().unwrap().write_all(b"Follow-up question from stdin").unwrap();
+    let stdin_out = ask_stdin.wait_with_output().unwrap();
+    assert!(stdin_out.status.success(), "stderr: {}", String::from_utf8_lossy(&stdin_out.stderr));
+    let stdin_json: Value = serde_json::from_slice(&stdin_out.stdout).unwrap();
+    assert!(stdin_json["answer"].as_str().unwrap().contains("Follow-up question from stdin"));
+    assert_eq!(stdin_json["echo_context"]["previous"]["user"], "hi");
+
+    // 4. stores backfill --dry-run --json calls POST /v1/stores/:storeId/backfill-meta
+    let bf_out = cli_cmd(tmp.path(), &server.base_url)
+        .env("SPECONAUT_API_KEY", key)
+        .args(["stores", "backfill", store_id, "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert!(bf_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bf_out.stderr));
+    let bf_json: Value = serde_json::from_slice(&bf_out.stdout).unwrap();
+    assert_eq!(bf_json["dry_run"], true);
+    assert_eq!(bf_json["missing_count"], 2);
 }

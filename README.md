@@ -47,7 +47,9 @@ speconaut tools describe aidge-smart-matting --curl
 speconaut tools run aidge-smart-matting --file product.png --cross-border-consent --max-usd 0.01 --out cutout.png
 speconaut tools batch ocr jobs.jsonl --concurrency 4 --max-usd 0.50 --out-dir ./results
 speconaut stores sync ./assets "Agent Vault" --dry-run
-speconaut jobs list --limit 20
+speconaut stores search store_0123456789abcdef01234567 "invoice" --location singapore
+speconaut stores ask store_0123456789abcdef01234567 "Summarize totals." --explain
+speconaut stores backfill store_0123456789abcdef01234567 --dry-run
 speconaut mcp config
 speconaut mcp serve --allow-writes --max-usd 0.10
 ```
@@ -76,7 +78,7 @@ speconaut mcp serve --allow-writes --max-usd 0.10
 
 ## Native stdio MCP Server
 
-`speconaut mcp serve` starts in **read-only mode by default** (`--allow-writes` explicitly unlocks metered/mutating tools). It exposes:
+- `speconaut mcp serve` starts in **read-only mode by default** (`--allow-writes` explicitly unlocks metered/mutating tools). Explicit `store` ID is required for `speconaut_search_store` and `speconaut_ask_store` unless pinned with `--store <STORE_ID>`. It exposes:
 
 - **12 tools**: `speconaut_whoami`, `speconaut_list_tools`, `speconaut_describe_tool`, `speconaut_list_stores`, `speconaut_list_store_files`, `speconaut_search_store`, `speconaut_get_artifact_meta`, `speconaut_list_jobs`, `speconaut_inspect_job`, `speconaut_ask_store`, `speconaut_run_tool`, `speconaut_enrich_artifact_meta`
 - **4 resources**: `speconaut://docs/quickstart`, `speconaut://docs/exit-codes`, `speconaut://docs/scopes`, `speconaut://docs/mcp-guardrails`

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::api::ApiClient;
 use crate::cli::{
-    StoreAskArgs, StoreCatArgs, StoreCreateArgs, StoreDeleteArgs, StoreDirArgs,
+    StoreAskArgs, StoreBackfillArgs, StoreCatArgs, StoreCreateArgs, StoreDeleteArgs, StoreDirArgs,
     StoreDirCatalogArgs, StoreDirSubcommand, StoreDownloadArgs, StoreEnrichArgs, StoreExpandArgs,
     StoreFilesArgs, StoreHistoryArgs, StoreHistorySubcommand, StoreMetaArgs, StorePrefsArgs,
     StoreRemoveArgs, StoreSearchArgs, StoreSyncArgs, StoreUploadArgs, StoresSubcommand,
@@ -199,6 +199,7 @@ pub async fn run_stores(ctx: &RuntimeContext, action: &StoresSubcommand) -> Resu
             run_apply_capacity(ctx, arg.store_id.as_deref()).await
         }
         StoresSubcommand::Dir(args) => run_dir(ctx, args).await,
+        StoresSubcommand::Backfill(args) => run_backfill(ctx, args).await,
         StoresSubcommand::Reconcile(arg) => run_reconcile(ctx, arg.store_id.as_deref()).await,
         StoresSubcommand::Sync(args) => run_sync(ctx, args).await,
         StoresSubcommand::History(args) => run_history(ctx, args).await,
@@ -470,10 +471,11 @@ async fn run_upload(ctx: &RuntimeContext, args: &StoreUploadArgs) -> Result<(), 
 async fn run_search(ctx: &RuntimeContext, args: &StoreSearchArgs) -> Result<(), CliError> {
     let query = args.query.join(" ");
     let clean_query = query.trim();
-    if clean_query.is_empty() {
+    let has_filter = args.location.is_some() || args.tool.is_some() || args.category.is_some();
+    if clean_query.is_empty() && !has_filter {
         return Err(CliError::Usage {
             code: "missing_query".into(),
-            message: "Search query cannot be empty.".into(),
+            message: "Search query cannot be empty unless --location, --tool, or --category is supplied.".into(),
         });
     }
 
@@ -481,7 +483,16 @@ async fn run_search(ctx: &RuntimeContext, args: &StoreSearchArgs) -> Result<(), 
     let store_id = resolve_store_ref(ctx, &token, Some(&args.store_id)).await?;
     let payload = ctx
         .api
-        .search_store(&token, &store_id, clean_query, args.limit)
+        .search_store(
+            &token,
+            &store_id,
+            clean_query,
+            args.limit,
+            args.location.as_deref(),
+            args.tool.as_deref(),
+            args.category.as_deref(),
+            args.include_deleted,
+        )
         .await?;
 
     if ctx.json {
@@ -499,7 +510,10 @@ async fn run_search(ctx: &RuntimeContext, args: &StoreSearchArgs) -> Result<(), 
         return Ok(());
     }
 
-    println!("{:<36} {:<30} {}", "ARTIFACT ID", "TITLE / FILENAME", "SCORE");
+    println!(
+        "{:<30} {:<28} {:<26} {}",
+        "ARTIFACT ID", "TITLE / FILENAME", "LOCATION", "SCORE"
+    );
     for hit in hits {
         let id = hit
             .get("artifact_id")
@@ -510,21 +524,56 @@ async fn run_search(ctx: &RuntimeContext, args: &StoreSearchArgs) -> Result<(), 
             .and_then(Value::as_str)
             .or_else(|| hit.get("filename").and_then(Value::as_str))
             .unwrap_or("-");
+        let location = hit
+            .get("storage_location")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
         let score = hit.get("score").and_then(Value::as_f64).unwrap_or(0.0);
-        println!("{:<36} {:<30} {:.1}", id, title, score);
+        println!("{:<30} {:<28} {:<26} {:.1}", id, title, location, score);
     }
     Ok(())
 }
 
+fn load_store_context_file(path: &Path) -> Result<Value, CliError> {
+    let raw = fs::read_to_string(path).map_err(|e| CliError::Usage {
+        code: "context_file_unreadable".into(),
+        message: format!("Unable to read context file {}: {e}", path.display()),
+    })?;
+    if raw.len() > 48_000 {
+        return Err(CliError::Usage {
+            code: "context_too_large".into(),
+            message: format!("Context file ({} bytes) exceeds 48,000-byte limit.", raw.len()),
+        });
+    }
+    serde_json::from_str::<Value>(&raw).map_err(|e| CliError::Usage {
+        code: "invalid_context_json".into(),
+        message: format!("Context file must contain valid JSON: {e}"),
+    })
+}
+
 async fn run_ask(ctx: &RuntimeContext, args: &StoreAskArgs) -> Result<(), CliError> {
-    let question = args.question.join(" ");
-    let clean_q = question.trim();
+    let joined = args.question.join(" ");
+    let raw_q = if joined.trim() == "-" {
+        let mut buf = String::new();
+        io::stdin()
+            .read_to_string(&mut buf)
+            .map_err(|e| CliError::Io(format!("Failed reading question from stdin: {e}")))?;
+        buf
+    } else {
+        joined
+    };
+    let clean_q = raw_q.trim();
     if clean_q.is_empty() {
         return Err(CliError::Usage {
             code: "missing_question".into(),
             message: "Question cannot be empty.".into(),
         });
     }
+
+    let context_val = match args.context_file.as_deref() {
+        Some(path) => Some(load_store_context_file(path)?),
+        None => None,
+    };
 
     let (token, _) = ctx.require_credential()?;
     let store_id = resolve_store_ref(ctx, &token, Some(&args.store_id)).await?;
@@ -538,7 +587,16 @@ async fn run_ask(ctx: &RuntimeContext, args: &StoreAskArgs) -> Result<(), CliErr
 
     let payload = ctx
         .api
-        .ask_store(&token, &store_id, clean_q, &idempotency_key, args.retries)
+        .ask_store(
+            &token,
+            &store_id,
+            clean_q,
+            args.location.as_deref(),
+            args.tool.as_deref(),
+            context_val.as_ref(),
+            &idempotency_key,
+            args.retries,
+        )
         .await?;
 
     if ctx.json {
@@ -558,8 +616,44 @@ async fn run_ask(ctx: &RuntimeContext, args: &StoreAskArgs) -> Result<(), CliErr
                     .or_else(|| c.get("title").and_then(Value::as_str))
                     .unwrap_or("Source");
                 let art_id = c.get("artifact_id").and_then(Value::as_str).unwrap_or("");
-                println!("  [{}] {} ({})", idx + 1, title, art_id);
+                let loc = c
+                    .get("storage_location")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !loc.is_empty() {
+                    println!("  [{}] {} ({}) [{}]", idx + 1, title, art_id, loc);
+                } else {
+                    println!("  [{}] {} ({})", idx + 1, title, art_id);
+                }
             }
+        }
+    }
+    if args.explain {
+        let mode = payload.get("answer_mode").and_then(Value::as_str).unwrap_or("-");
+        let route = payload.get("directory_route").and_then(Value::as_str).unwrap_or("-");
+        let plan_applied = payload
+            .get("query_plan")
+            .and_then(|p| p.get("applied"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let plan_reason = payload
+            .get("query_plan")
+            .and_then(|p| p.get("skipped_reason"))
+            .and_then(Value::as_str)
+            .or_else(|| payload.get("query_plan").and_then(|p| p.get("normalized_query")).and_then(Value::as_str))
+            .unwrap_or("-");
+        let hits = payload
+            .get("v3_directory_hits")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        println!("\nExplain:");
+        println!("  mode={mode} | directory_route={route} | query_plan={plan_applied} ({plan_reason}) | hits={}", hits.len());
+        for h in hits.iter().take(6) {
+            let id = h.get("artifact_id").and_then(Value::as_str).unwrap_or("-");
+            let loc = h.get("storage_location").and_then(Value::as_str).unwrap_or("-");
+            let score = h.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+            println!("    - {id} [{loc}] score={score:.1}");
         }
     }
     if let Some(usage) = payload.get("usage").and_then(Value::as_object) {
@@ -573,6 +667,33 @@ async fn run_ask(ctx: &RuntimeContext, args: &StoreAskArgs) -> Result<(), CliErr
             .unwrap_or(0);
         println!("\nUsage: charge=${charge_usd} USD | tokens={total}");
     }
+    Ok(())
+}
+
+async fn run_backfill(ctx: &RuntimeContext, args: &StoreBackfillArgs) -> Result<(), CliError> {
+    let (token, _) = ctx.require_credential()?;
+    let store_id = resolve_store_ref(ctx, &token, Some(&args.store_id)).await?;
+    let payload = ctx
+        .api
+        .backfill_store_meta(&token, &store_id, args.limit.clamp(1, 200), args.dry_run)
+        .await?;
+    if ctx.json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return Ok(());
+    }
+    let scanned = payload.get("scanned").and_then(Value::as_u64).unwrap_or(0);
+    let already = payload.get("already_indexed").and_then(Value::as_u64).unwrap_or(0);
+    let missing = payload.get("missing_count").and_then(Value::as_u64).unwrap_or(0);
+    let backfilled = payload.get("backfilled_count").and_then(Value::as_u64).unwrap_or(0);
+    let failed = payload.get("failed_count").and_then(Value::as_u64).unwrap_or(0);
+    let gen_id = payload
+        .get("directory_generation_id")
+        .and_then(Value::as_str)
+        .unwrap_or("-");
+    println!(
+        "Backfill store={} (dry_run={}): scanned={} | already_indexed={} | missing={} | backfilled={} | failed={} | generation={}",
+        store_id, args.dry_run, scanned, already, missing, backfilled, failed, gen_id
+    );
     Ok(())
 }
 

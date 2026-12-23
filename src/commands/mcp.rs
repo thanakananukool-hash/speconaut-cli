@@ -92,13 +92,15 @@ fn mcp_tools_manifest(allow_writes: bool) -> Vec<Value> {
         }),
         json!({
             "name": "speconaut_search_store",
-            "description": "Search a Store's Directory V3 index.",
+            "description": "Search a Store's Directory V3 index (explicit store ID required unless MCP was pinned with --store).",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
                 "properties": {
-                    "store": { "type": "string" },
+                    "store": { "type": "string", "description": "Explicit Store ID or name/slug (required unless --store pinned)" },
                     "query": { "type": "string" },
+                    "location": { "type": "string", "description": "Filter by storage location Country · City (e.g. singapore, jurong, virginia, edge)" },
+                    "tool": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
                 }
             }
@@ -143,16 +145,19 @@ fn mcp_tools_manifest(allow_writes: bool) -> Vec<Value> {
         json!({
             "name": "speconaut_ask_store",
             "description": if allow_writes {
-                "Ask a grounded AI question over a Store (metered; requires --allow-writes)."
+                "Ask a grounded AI question over a specific Store (metered; requires --allow-writes and explicit store ID unless pinned)."
             } else {
-                "Ask a grounded AI question over a Store (DISABLED: restart with --allow-writes)."
+                "Ask a grounded AI question over a specific Store (DISABLED: restart with --allow-writes)."
             },
             "inputSchema": {
                 "type": "object",
                 "required": ["question"],
                 "properties": {
-                    "store": { "type": "string" },
-                    "question": { "type": "string" }
+                    "store": { "type": "string", "description": "Explicit Store ID or name/slug (required unless --store pinned)" },
+                    "question": { "type": "string" },
+                    "location": { "type": "string", "description": "Optional storage location Country · City filter" },
+                    "tool": { "type": "string" },
+                    "conversation_context": { "type": "object" }
                 }
             }
         }),
@@ -280,19 +285,27 @@ async fn execute_mcp_tool(
         }
         "speconaut_search_store" => {
             let (token, _) = ctx.require_credential()?;
-            let store_id = resolve_store_ref(ctx, &token, default_store).await?;
+            let explicit_store = default_store.ok_or_else(|| CliError::Usage {
+                code: "missing_store_id".into(),
+                message: "Explicit 'store' argument is required for speconaut_search_store (or start MCP with --store <STORE_ID>).".into(),
+            })?;
+            let store_id = resolve_store_ref(ctx, &token, Some(explicit_store)).await?;
             let query = args
                 .get("query")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| CliError::Usage {
+                .unwrap_or("");
+            let location = args.get("location").and_then(Value::as_str);
+            let tool = args.get("tool").and_then(Value::as_str);
+            if query.is_empty() && location.is_none() && tool.is_none() {
+                return Err(CliError::Usage {
                     code: "missing_query".into(),
-                    message: "query is required.".into(),
-                })?;
+                    message: "query is required unless location or tool filter is provided.".into(),
+                });
+            }
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as u32;
             ctx.api
-                .search_store(&token, &store_id, query, limit.clamp(1, 50))
+                .search_store(&token, &store_id, query, limit.clamp(1, 50), location, tool, None, false)
                 .await
         }
         "speconaut_get_artifact_meta" => {
@@ -348,7 +361,11 @@ async fn execute_mcp_tool(
             let (token, _) = ctx.require_credential()?;
             match name {
                 "speconaut_ask_store" => {
-                    let store_id = resolve_store_ref(ctx, &token, default_store).await?;
+                    let explicit_store = default_store.ok_or_else(|| CliError::Usage {
+                        code: "missing_store_id".into(),
+                        message: "Explicit 'store' argument is required for speconaut_ask_store (or start MCP with --store <STORE_ID>).".into(),
+                    })?;
+                    let store_id = resolve_store_ref(ctx, &token, Some(explicit_store)).await?;
                     let question = args
                         .get("question")
                         .and_then(Value::as_str)
@@ -358,9 +375,12 @@ async fn execute_mcp_tool(
                             code: "missing_question".into(),
                             message: "question is required.".into(),
                         })?;
+                    let location = args.get("location").and_then(Value::as_str);
+                    let tool = args.get("tool").and_then(Value::as_str);
+                    let conv_ctx = args.get("conversation_context");
                     let idem = format!("mcp_{}", Uuid::new_v4());
                     ctx.api
-                        .ask_store(&token, &store_id, question, &idem, 1)
+                        .ask_store(&token, &store_id, question, location, tool, conv_ctx, &idem, 1)
                         .await
                 }
                 "speconaut_run_tool" => {
@@ -498,8 +518,8 @@ fn read_mcp_resource(uri: &str) -> Option<&'static str> {
 1. Background removal: `speconaut tools run aidge-smart-matting --file product.png --cross-border-consent --max-usd 0.01 --out cutout.png`\n\
 2. OCR JSONL batch: `speconaut tools batch ocr jobs.jsonl --concurrency 4 --max-usd 0.50 --out-dir ./results`\n\
 3. Sync folder to 5-cloud Vault: `speconaut stores sync ./assets \"Agent Vault\" --dry-run`\n\
-4. Grounded Store Q&A: `speconaut stores search <store> \"query\"` / `speconaut stores ask <store> \"question\"`\n\
-5. Free quota cleanup: `speconaut stores delete <store> <art> --yes` / `speconaut stores history purge <store> --yes`\n\n\
+4. Grounded Store Q&A (explicit <STORE_ID> required): `speconaut stores search <STORE_ID> \"query\" --location singapore` / `speconaut stores ask <STORE_ID> \"question\" --explain`\n\
+5. Legacy metadata backfill & free cleanup: `speconaut stores backfill <STORE_ID> --dry-run` / `speconaut stores delete <STORE_ID> <art> --yes`\n\n\
 Docs: https://www.speconaut.com/cli/\n",
         ),
         "speconaut://docs/exit-codes" => Some(
