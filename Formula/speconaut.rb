@@ -1,28 +1,28 @@
 class Speconaut < Formula
   desc "Speconaut Customer CLI — 56 metered API tools, 5-cloud Vault, Directory V3 & MCP server"
   homepage "https://www.speconaut.com/cli/"
-  version "0.3.0"
+  version "0.4.0"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.3.0/speconaut-0.3.0-darwin-arm64.tar.gz"
-      sha256 "4cf77f941b47cc9255f7427edf7bccff6c81dae3b5c69bf7cfc387947d9297ed"
+      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.4.0/speconaut-0.4.0-darwin-arm64.tar.gz"
+      sha256 "204d3a49a242c3d9971d16777e8581715befbca126af68df99649c9681b068e3"
     end
     on_intel do
-      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.3.0/speconaut-0.3.0-darwin-x86_64.tar.gz"
-      sha256 "3b0b4965dc2e9574b41fbff5587b2d907dc6dced73b74e01d7eda792040167b1"
+      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.4.0/speconaut-0.4.0-darwin-x86_64.tar.gz"
+      sha256 "b72dace59a2995731dd3bc87c87789734e4d13134bc9f041e4837d6e6adf1890"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.3.0/speconaut-0.3.0-linux-arm64.tar.gz"
-      sha256 "f8b42b1700a7f149b3474e9012a6b3509652ed67f79c6c7eac50fa99414d630d"
+      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.4.0/speconaut-0.4.0-linux-arm64.tar.gz"
+      sha256 "8e23237930e0fd915457e42c64b3d7adf8083cb539ac9f332121b2eff412a96b"
     end
     on_intel do
-      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.3.0/speconaut-0.3.0-linux-x86_64.tar.gz"
-      sha256 "66a6bbbead07b94b6c6104f422eec5dad0bc14416012bb9856294eb231be6aa7"
+      url "https://github.com/thanakananukool-hash/speconaut-cli/releases/download/v0.4.0/speconaut-0.4.0-linux-x86_64.tar.gz"
+      sha256 "0ba8e862a7f5e4e54826edd098ffb5e3ec2325786a7a07bd78c5306d50ebf35c"
     end
   end
 
