@@ -439,7 +439,7 @@ async fn resolve_target_store_for_file(
     {
         return Ok(active.to_string());
     }
-    let list = ctx.api.list_stores(token).await?;
+    let list = ctx.api.list_stores(token, false).await?;
     list.get("stores")
         .and_then(Value::as_array)
         .and_then(|arr| {

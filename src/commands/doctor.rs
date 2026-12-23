@@ -94,7 +94,7 @@ pub async fn run_doctor(ctx: &RuntimeContext, args: &DoctorArgs) -> Result<(), C
 
                     // 3. Stores & Store Preferences if authorized
                     if has_stores_read {
-                        match ctx.api.list_stores(&token).await {
+                        match ctx.api.list_stores(&token, false).await {
                             Ok(stores_payload) => {
                                 let stores = stores_payload
                                     .get("stores")

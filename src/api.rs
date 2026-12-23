@@ -788,8 +788,115 @@ impl ApiClient {
         self.get_json_authed(token, &path).await
     }
 
-    pub async fn list_stores(&self, token: &SecretToken) -> Result<Value, CliError> {
-        self.get_json_authed(token, "/v1/stores").await
+    pub async fn list_stores(
+        &self,
+        token: &SecretToken,
+        include_shared: bool,
+    ) -> Result<Value, CliError> {
+        let path = if include_shared {
+            "/v1/stores?include_shared=true"
+        } else {
+            "/v1/stores"
+        };
+        self.get_json_authed(token, path).await
+    }
+
+    pub async fn list_shared_stores(&self, token: &SecretToken) -> Result<Value, CliError> {
+        self.get_json_authed(token, "/v1/stores/shared").await
+    }
+
+    pub async fn get_store_policy(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+    ) -> Result<Value, CliError> {
+        self.get_json_authed(token, &format!("/v1/stores/{store_id}/policy"))
+            .await
+    }
+
+    pub async fn update_store_policy(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        body: &Value,
+    ) -> Result<Value, CliError> {
+        self.patch_json_authed(token, &format!("/v1/stores/{store_id}/policy"), body)
+            .await
+    }
+
+    pub async fn create_store_share(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        body: &Value,
+    ) -> Result<Value, CliError> {
+        self.post_json_authed(token, &format!("/v1/stores/{store_id}/shares"), body)
+            .await
+    }
+
+    pub async fn list_store_shares(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        include_revoked: bool,
+    ) -> Result<Value, CliError> {
+        let path = if include_revoked {
+            format!("/v1/stores/{store_id}/shares?include_revoked=true")
+        } else {
+            format!("/v1/stores/{store_id}/shares")
+        };
+        self.get_json_authed(token, &path).await
+    }
+
+    pub async fn revoke_store_share(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        grant_id: &str,
+    ) -> Result<Value, CliError> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("/v1/stores/{store_id}/shares/{grant_id}")))
+            .headers(Self::auth_headers(token)?)
+            .send()
+            .await
+            .map_err(|e| CliError::Network(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| CliError::Network(e.to_string()))?;
+        if status >= 400 {
+            return Err(Self::parse_api_error(status, &text));
+        }
+        serde_json::from_str::<Value>(&text).map_err(|e| CliError::Api {
+            code: "invalid_response".into(),
+            message: format!("Malformed revoke share response: {e}"),
+            status,
+            request_id: None,
+        })
+    }
+
+    pub async fn list_store_audit(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        limit: u32,
+        outcome: Option<&str>,
+        action: Option<&str>,
+    ) -> Result<Value, CliError> {
+        let mut params = vec![format!("limit={}", limit.clamp(1, 200))];
+        if let Some(o) = outcome.filter(|s| !s.trim().is_empty()) {
+            params.push(format!("outcome={}", o.trim()));
+        }
+        if let Some(a) = action.filter(|s| !s.trim().is_empty()) {
+            params.push(format!("action={}", a.trim()));
+        }
+        self.get_json_authed(
+            token,
+            &format!("/v1/stores/{store_id}/audit?{}", params.join("&")),
+        )
+        .await
     }
 
     pub async fn inspect_store(

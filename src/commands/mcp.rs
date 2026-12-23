@@ -267,6 +267,34 @@ fn mcp_tools_manifest(allow_writes: bool) -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "speconaut_list_shared_stores",
+            "description": "List Stores shared with the authenticated caller via policy-based sharing grants (read-only).",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "speconaut_store_policy",
+            "description": "Inspect a Store's isolation policy and active share count (owner-only, read-only; explicit store required unless pinned).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "store": { "type": "string", "description": "Explicit Store ID (required unless --store pinned)" }
+                }
+            }
+        }),
+        json!({
+            "name": "speconaut_store_audit",
+            "description": "Inspect a Store's security and sharing audit trail (owner-only, read-only; explicit store required unless pinned).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "store": { "type": "string", "description": "Explicit Store ID (required unless --store pinned)" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+                    "outcome": { "type": "string", "enum": ["allow", "deny"] },
+                    "action": { "type": "string" }
+                }
+            }
+        }),
     ]
 }
 
@@ -339,7 +367,38 @@ async fn execute_mcp_tool(
         }
         "speconaut_list_stores" => {
             let (token, _) = ctx.require_credential()?;
-            ctx.api.list_stores(&token).await
+            ctx.api.list_stores(&token, false).await
+        }
+        "speconaut_list_shared_stores" => {
+            let (token, _) = ctx.require_credential()?;
+            ctx.api.list_shared_stores(&token).await
+        }
+        "speconaut_store_policy" => {
+            let (token, _) = ctx.require_credential()?;
+            let explicit_store = default_store.ok_or_else(|| CliError::Usage {
+                code: "missing_store_id".into(),
+                message: "Explicit 'store' argument is required for speconaut_store_policy.".into(),
+            })?;
+            let store_id = resolve_store_ref(ctx, &token, Some(explicit_store)).await?;
+            ctx.api.get_store_policy(&token, &store_id).await
+        }
+        "speconaut_store_audit" => {
+            let (token, _) = ctx.require_credential()?;
+            let explicit_store = default_store.ok_or_else(|| CliError::Usage {
+                code: "missing_store_id".into(),
+                message: "Explicit 'store' argument is required for speconaut_store_audit.".into(),
+            })?;
+            let store_id = resolve_store_ref(ctx, &token, Some(explicit_store)).await?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| (n as u32).clamp(1, 200))
+                .unwrap_or(50);
+            let outcome = args.get("outcome").and_then(Value::as_str);
+            let action = args.get("action").and_then(Value::as_str);
+            ctx.api
+                .list_store_audit(&token, &store_id, limit, outcome, action)
+                .await
         }
         "speconaut_list_store_files" => {
             let (token, _) = ctx.require_credential()?;
@@ -622,6 +681,12 @@ fn mcp_resources_manifest() -> Vec<Value> {
             "description": "Off-quota TTL sessions, sliding window compaction, hard boundary warning, multi-LLM export, and explicit Store Snapshot.",
             "mimeType": "text/markdown"
         }),
+        json!({
+            "uri": "speconaut://docs/store-isolation-sharing",
+            "name": "Store Isolation & Policy-Based Sharing",
+            "description": "4-role RBAC (owner/editor/reader/ai_asker), deny_download_raw, TTL share grants, zero-leakage 404, audit trail, and CLI-only sharing guardrails.",
+            "mimeType": "text/markdown"
+        }),
     ]
 }
 
@@ -692,6 +757,15 @@ Run `speconaut doctor --json` to inspect `scopes_ready` and `missing_recommended
 - **Hard Boundary Warning**: `healthy` (<75%), `warn_compact` (75-94%), `boundary_reached` (>=95% or max_turns -> HTTP 409 + `handoff_summary`, $0.00 charged on `stores ask --session`).\n\
 - **Multi-LLM Export**: `speconaut memory context <STORE_ID> <SESSION_ID> --format openai|anthropic|gemini|speconaut|markdown`.\n\
 - **Explicit Save Snapshot**: `speconaut memory snapshot <STORE_ID> <SESSION_ID>` writes a permanent searchable `.md` artifact (`content_role: chat_memory_snapshot`) into `<STORE_ID>`.\n",
+        ),
+        "speconaut://docs/store-isolation-sharing" => Some(
+            "# Speconaut Store Isolation & Policy-Based Sharing\n\n\
+- **Zero-Leakage Isolation**: Unauthorized callers receive identical HTTP `404 store_not_found` for both non-existent and unshared Stores (silent `deny` probe recorded in owner audit log).\n\
+- **4-Role RBAC**: `owner` (full + policy/shares/audit/delete), `editor` (read/write/ask/snapshot), `reader` (read/ask/memory), `ai_asker` (grounded Ask & private memory only; raw files redacted, `deny_download_raw` forced true).\n\
+- **Raw Download Block**: Enable `default_deny_download_raw` on Store policy or `--deny-download-raw true` per grant to block presigned downloads with HTTP `403 download_raw_denied`.\n\
+- **TTL Share Grants**: Every grant expires automatically via `ttl_hours` (default 168h, capped by `max_grant_ttl_hours`). Revoke instantly via `speconaut stores unshare <STORE_ID> <GRANT_ID>`.\n\
+- **Audit Trail**: Inspect newest-first access/deny events via `speconaut stores audit <STORE_ID> [--outcome allow|deny] [--action <SUB>]`.\n\
+- **MCP Safety Guardrail**: Share grant creation and revocation are **CLI-only** and intentionally excluded from MCP tools to protect against prompt-injection escalation.\n",
         ),
         _ => None,
     }

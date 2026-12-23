@@ -14,10 +14,12 @@ use uuid::Uuid;
 
 use crate::api::ApiClient;
 use crate::cli::{
-    StoreAskArgs, StoreBackfillArgs, StoreCatArgs, StoreCreateArgs, StoreDeleteArgs, StoreDirArgs,
-    StoreDirCatalogArgs, StoreDirSubcommand, StoreDownloadArgs, StoreEnrichArgs, StoreExpandArgs,
-    StoreFilesArgs, StoreHistoryArgs, StoreHistorySubcommand, StoreMetaArgs, StorePrefsArgs,
-    StoreRemoveArgs, StoreSearchArgs, StoreSyncArgs, StoreUploadArgs, StoresSubcommand,
+    StoreAskArgs, StoreAuditArgs, StoreBackfillArgs, StoreCatArgs, StoreCreateArgs, StoreDeleteArgs,
+    StoreDirArgs, StoreDirCatalogArgs, StoreDirSubcommand, StoreDownloadArgs, StoreEnrichArgs,
+    StoreExpandArgs, StoreFilesArgs, StoreHistoryArgs, StoreHistorySubcommand, StoreListArgs,
+    StoreMetaArgs, StorePolicyArgs, StorePrefsArgs, StoreRemoveArgs, StoreSearchArgs,
+    StoreShareArgs, StoreSharesArgs, StoreSyncArgs, StoreUnshareArgs, StoreUploadArgs,
+    StoresSubcommand,
 };
 use crate::commands::RuntimeContext;
 use crate::error::CliError;
@@ -90,7 +92,7 @@ pub(crate) async fn resolve_store_ref(
             return Ok(validate_safe_segment(val, "store_id")?.to_string());
         }
         let target_lc = val.to_ascii_lowercase();
-        let list = ctx.api.list_stores(token).await?;
+        let list = ctx.api.list_stores(token, false).await?;
         let matches: Vec<(String, String)> = list
             .get("stores")
             .and_then(Value::as_array)
@@ -160,7 +162,7 @@ pub(crate) async fn resolve_store_ref(
         }
     }
 
-    let list = ctx.api.list_stores(token).await?;
+    let list = ctx.api.list_stores(token, false).await?;
     list.get("stores")
         .and_then(Value::as_array)
         .and_then(|arr| {
@@ -179,7 +181,13 @@ pub(crate) async fn resolve_store_ref(
 
 pub async fn run_stores(ctx: &RuntimeContext, action: &StoresSubcommand) -> Result<(), CliError> {
     match action {
-        StoresSubcommand::List => run_list(ctx).await,
+        StoresSubcommand::List(args) => run_list(ctx, args).await,
+        StoresSubcommand::Shared => run_shared(ctx).await,
+        StoresSubcommand::Policy(args) => run_policy(ctx, args).await,
+        StoresSubcommand::Share(args) => run_share(ctx, args).await,
+        StoresSubcommand::Shares(args) => run_shares(ctx, args).await,
+        StoresSubcommand::Unshare(args) => run_unshare(ctx, args).await,
+        StoresSubcommand::Audit(args) => run_audit(ctx, args).await,
         StoresSubcommand::Create(args) => run_create(ctx, args).await,
         StoresSubcommand::Remove(args) => run_remove(ctx, args).await,
         StoresSubcommand::Inspect(arg) => run_inspect(ctx, arg.store_id.as_deref()).await,
@@ -206,9 +214,9 @@ pub async fn run_stores(ctx: &RuntimeContext, action: &StoresSubcommand) -> Resu
     }
 }
 
-async fn run_list(ctx: &RuntimeContext) -> Result<(), CliError> {
+async fn run_list(ctx: &RuntimeContext, args: &StoreListArgs) -> Result<(), CliError> {
     let (token, _) = ctx.require_credential()?;
-    let payload = ctx.api.list_stores(&token).await?;
+    let payload = ctx.api.list_stores(&token, args.include_shared).await?;
 
     if ctx.json {
         println!("{}", serde_json::to_string_pretty(&payload).unwrap());
@@ -220,22 +228,289 @@ async fn run_list(ctx: &RuntimeContext) -> Result<(), CliError> {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    if stores.is_empty() {
+    let shared = payload
+        .get("shared_stores")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if stores.is_empty() && shared.is_empty() {
         println!("No stores found.");
         return Ok(());
     }
 
+    if !stores.is_empty() {
+        println!(
+            "{:<32} {:<24} {:<14} {:<12} {}",
+            "STORE ID", "NAME", "STATUS", "FILES", "USED BYTES"
+        );
+        for store in stores {
+            let id = store.get("id").and_then(Value::as_str).unwrap_or("-");
+            let name = store.get("name").and_then(Value::as_str).unwrap_or("-");
+            let status = store.get("status").and_then(Value::as_str).unwrap_or("-");
+            let count = store.get("object_count").and_then(Value::as_u64).unwrap_or(0);
+            let used = store.get("used_bytes").and_then(Value::as_u64).unwrap_or(0);
+            println!("{:<32} {:<24} {:<14} {:<12} {}", id, name, status, count, used);
+        }
+    }
+
+    if !shared.is_empty() {
+        println!("\nShared with you:");
+        print_shared_stores_table(shared);
+    }
+    Ok(())
+}
+
+fn print_shared_stores_table(shared: &[Value]) {
     println!(
-        "{:<32} {:<24} {:<14} {:<12} {}",
-        "STORE ID", "NAME", "STATUS", "FILES", "USED BYTES"
+        "{:<32} {:<22} {:<10} {:<10} {}",
+        "STORE ID", "NAME", "ROLE", "DENY RAW", "EXPIRES AT"
     );
-    for store in stores {
-        let id = store.get("id").and_then(Value::as_str).unwrap_or("-");
-        let name = store.get("name").and_then(Value::as_str).unwrap_or("-");
-        let status = store.get("status").and_then(Value::as_str).unwrap_or("-");
-        let count = store.get("object_count").and_then(Value::as_u64).unwrap_or(0);
-        let used = store.get("used_bytes").and_then(Value::as_u64).unwrap_or(0);
-        println!("{:<32} {:<24} {:<14} {:<12} {}", id, name, status, count, used);
+    for s in shared {
+        let id = s.get("id").and_then(Value::as_str).unwrap_or("-");
+        let name = s.get("name").and_then(Value::as_str).unwrap_or("-");
+        let role = s.get("access_role").and_then(Value::as_str).unwrap_or("-");
+        let deny_raw = s
+            .get("deny_download_raw")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let exp = s.get("expires_at").and_then(Value::as_str).unwrap_or("-");
+        println!("{:<32} {:<22} {:<10} {:<10} {}", id, name, role, deny_raw, exp);
+    }
+}
+
+async fn run_shared(ctx: &RuntimeContext) -> Result<(), CliError> {
+    let (token, _) = ctx.require_credential()?;
+    let payload = ctx.api.list_shared_stores(&token).await?;
+    if ctx.json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return Ok(());
+    }
+    let shared = payload
+        .get("shared_stores")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if shared.is_empty() {
+        println!("No stores are currently shared with you.");
+        return Ok(());
+    }
+    print_shared_stores_table(shared);
+    Ok(())
+}
+
+async fn run_policy(ctx: &RuntimeContext, args: &StorePolicyArgs) -> Result<(), CliError> {
+    let (token, _) = ctx.require_credential()?;
+    let store_id = validate_safe_segment(&args.store_id, "store_id")?;
+    let mut patch = Map::new();
+    if let Some(v) = args.allow_external_shares {
+        patch.insert("allow_external_shares".into(), json!(v));
+    }
+    if let Some(v) = args.default_deny_download_raw {
+        patch.insert("default_deny_download_raw".into(), json!(v));
+    }
+    if let Some(v) = args.max_grant_ttl_hours {
+        patch.insert("max_grant_ttl_hours".into(), json!(v));
+    }
+    if let Some(v) = args.audit_retention_days {
+        patch.insert("audit_retention_days".into(), json!(v));
+    }
+
+    let payload = if patch.is_empty() {
+        ctx.api.get_store_policy(&token, store_id).await?
+    } else {
+        ctx.api
+            .update_store_policy(&token, store_id, &Value::Object(patch))
+            .await?
+    };
+
+    if ctx.json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return Ok(());
+    }
+
+    let p = payload.get("policy").unwrap_or(&payload);
+    println!("Store Policy: {}", store_id);
+    println!(
+        "  isolation_mode:            {}",
+        p.get("isolation_mode").and_then(Value::as_str).unwrap_or("-")
+    );
+    println!(
+        "  allow_external_shares:     {}",
+        p.get("allow_external_shares").and_then(Value::as_bool).unwrap_or(true)
+    );
+    println!(
+        "  default_deny_download_raw: {}",
+        p.get("default_deny_download_raw").and_then(Value::as_bool).unwrap_or(false)
+    );
+    println!(
+        "  max_grant_ttl_hours:       {}",
+        p.get("max_grant_ttl_hours").and_then(Value::as_u64).unwrap_or(720)
+    );
+    println!(
+        "  audit_retention_days:      {}",
+        p.get("audit_retention_days").and_then(Value::as_u64).unwrap_or(90)
+    );
+    if let Some(count) = payload.get("active_shares_count").and_then(Value::as_u64) {
+        println!("  active_shares_count:       {}", count);
+    }
+    Ok(())
+}
+
+async fn run_share(ctx: &RuntimeContext, args: &StoreShareArgs) -> Result<(), CliError> {
+    let (token, _) = ctx.require_credential()?;
+    let store_id = validate_safe_segment(&args.store_id, "store_id")?;
+    let target = args.to.trim();
+    if target.is_empty() {
+        return Err(CliError::Usage {
+            code: "missing_grantee".into(),
+            message: "--to <EMAIL_OR_USER_ID> is required.".into(),
+        });
+    }
+    let mut body = Map::new();
+    if target.contains('@') {
+        body.insert("grantee_email".into(), json!(target));
+    } else {
+        body.insert("grantee_id".into(), json!(target));
+    }
+    body.insert("role".into(), json!(args.role.trim().to_ascii_lowercase()));
+    if let Some(ttl) = args.ttl_hours {
+        body.insert("ttl_hours".into(), json!(ttl));
+    }
+    if let Some(deny) = args.deny_download_raw {
+        body.insert("deny_download_raw".into(), json!(deny));
+    }
+    if let Some(mem) = args.allow_memory_bridge {
+        body.insert("allow_memory_bridge".into(), json!(mem));
+    }
+    if let Some(snap) = args.allow_snapshot {
+        body.insert("allow_snapshot".into(), json!(snap));
+    }
+    if let Some(label) = args.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body.insert("label".into(), json!(label));
+    }
+
+    let payload = ctx
+        .api
+        .create_store_share(&token, store_id, &Value::Object(body))
+        .await?;
+    if ctx.json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return Ok(());
+    }
+    let g = payload.get("grant").unwrap_or(&payload);
+    println!(
+        "Granted {} access on {} -> {} (grant: {}, deny_download_raw: {}, expires: {})",
+        g.get("role").and_then(Value::as_str).unwrap_or("-"),
+        store_id,
+        g.get("grantee_email")
+            .and_then(Value::as_str)
+            .or_else(|| g.get("grantee_id").and_then(Value::as_str))
+            .unwrap_or("-"),
+        g.get("grant_id").and_then(Value::as_str).unwrap_or("-"),
+        g.get("deny_download_raw").and_then(Value::as_bool).unwrap_or(false),
+        g.get("expires_at").and_then(Value::as_str).unwrap_or("-"),
+    );
+    Ok(())
+}
+
+async fn run_shares(ctx: &RuntimeContext, args: &StoreSharesArgs) -> Result<(), CliError> {
+    let (token, _) = ctx.require_credential()?;
+    let store_id = validate_safe_segment(&args.store_id, "store_id")?;
+    let payload = ctx
+        .api
+        .list_store_shares(&token, store_id, args.include_revoked)
+        .await?;
+    if ctx.json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return Ok(());
+    }
+    let shares = payload
+        .get("shares")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if shares.is_empty() {
+        println!("No share grants found for {}.", store_id);
+        return Ok(());
+    }
+    println!(
+        "{:<26} {:<10} {:<10} {:<26} {:<9} {}",
+        "GRANT ID", "ROLE", "STATUS", "GRANTEE", "DENY RAW", "EXPIRES AT"
+    );
+    for g in shares {
+        let gid = g.get("grant_id").and_then(Value::as_str).unwrap_or("-");
+        let role = g.get("role").and_then(Value::as_str).unwrap_or("-");
+        let status = g.get("status").and_then(Value::as_str).unwrap_or("-");
+        let grantee = g
+            .get("grantee_email")
+            .and_then(Value::as_str)
+            .or_else(|| g.get("grantee_id").and_then(Value::as_str))
+            .unwrap_or("-");
+        let deny = g
+            .get("deny_download_raw")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let exp = g.get("expires_at").and_then(Value::as_str).unwrap_or("-");
+        println!("{:<26} {:<10} {:<10} {:<26} {:<9} {}", gid, role, status, grantee, deny, exp);
+    }
+    Ok(())
+}
+
+async fn run_unshare(ctx: &RuntimeContext, args: &StoreUnshareArgs) -> Result<(), CliError> {
+    let (token, _) = ctx.require_credential()?;
+    let store_id = validate_safe_segment(&args.store_id, "store_id")?;
+    let grant_id = validate_safe_segment(&args.grant_id, "grant_id")?;
+    let payload = ctx.api.revoke_store_share(&token, store_id, grant_id).await?;
+    if ctx.json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return Ok(());
+    }
+    println!("Revoked share grant {} on {}.", grant_id, store_id);
+    Ok(())
+}
+
+async fn run_audit(ctx: &RuntimeContext, args: &StoreAuditArgs) -> Result<(), CliError> {
+    let (token, _) = ctx.require_credential()?;
+    let store_id = validate_safe_segment(&args.store_id, "store_id")?;
+    let payload = ctx
+        .api
+        .list_store_audit(
+            &token,
+            store_id,
+            args.limit,
+            args.outcome.as_deref(),
+            args.action.as_deref(),
+        )
+        .await?;
+    if ctx.json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return Ok(());
+    }
+    let events = payload
+        .get("events")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if events.is_empty() {
+        println!("No audit events found for {}.", store_id);
+        return Ok(());
+    }
+    println!(
+        "{:<24} {:<8} {:<10} {:<22} {:<20} {}",
+        "TIMESTAMP", "OUTCOME", "ROLE", "ACTION", "ACTOR", "REASON"
+    );
+    for e in events {
+        let ts = e.get("created_at").and_then(Value::as_str).unwrap_or("-");
+        let outcome = e.get("outcome").and_then(Value::as_str).unwrap_or("-");
+        let role = e.get("role").and_then(Value::as_str).unwrap_or("-");
+        let action = e.get("action").and_then(Value::as_str).unwrap_or("-");
+        let actor = e
+            .get("actor_email")
+            .and_then(Value::as_str)
+            .or_else(|| e.get("actor_id").and_then(Value::as_str))
+            .unwrap_or("-");
+        let reason = e.get("reason").and_then(Value::as_str).unwrap_or("-");
+        println!("{:<24} {:<8} {:<10} {:<22} {:<20} {}", ts, outcome, role, action, actor, reason);
     }
     Ok(())
 }

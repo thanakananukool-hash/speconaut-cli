@@ -401,7 +401,20 @@ pub struct StoresArgs {
 #[derive(Debug, Subcommand)]
 pub enum StoresSubcommand {
     /// List stores accessible to this credential (requires stores:read).
-    List,
+    List(StoreListArgs),
+    /// List stores shared with this account by other owners (requires stores:read).
+    Shared,
+    /// Inspect or update a Store's isolation policy and sharing defaults (owner-only).
+    Policy(StorePolicyArgs),
+    /// Grant scoped, TTL-bounded sharing access to a Store (owner-only, requires stores:write).
+    Share(StoreShareArgs),
+    /// List active (or revoked/expired) share grants for a Store (owner-only).
+    Shares(StoreSharesArgs),
+    /// Revoke a share grant on a Store immediately (owner-only, requires stores:write).
+    #[command(alias = "revoke")]
+    Unshare(StoreUnshareArgs),
+    /// Inspect a Store's security and sharing audit trail (owner-only, requires stores:read).
+    Audit(StoreAuditArgs),
     /// Create a new Store and optionally provision its primary cloud provider (requires stores:write).
     Create(StoreCreateArgs),
     /// Permanently delete a Store, reclaim its slot, and refund unused +5 GB blocks (requires stores:write).
@@ -1057,6 +1070,106 @@ pub struct MemoryDeleteArgs {
     /// Skip confirmation prompt.
     #[arg(short = 'y', long)]
     pub yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StoreListArgs {
+    /// Also include stores shared with you via policy-based sharing grants.
+    #[arg(long)]
+    pub include_shared: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StorePolicyArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+
+    /// Enable or disable external sharing (`true` or `false`).
+    #[arg(long, value_name = "BOOL")]
+    pub allow_external_shares: Option<bool>,
+
+    /// Default raw-file download block for shared grantees (`true` or `false`).
+    #[arg(long, value_name = "BOOL")]
+    pub default_deny_download_raw: Option<bool>,
+
+    /// Maximum allowed grant TTL in hours (1-8760).
+    #[arg(long, value_name = "HOURS")]
+    pub max_grant_ttl_hours: Option<u32>,
+
+    /// Audit log retention in days (7-365).
+    #[arg(long, value_name = "DAYS")]
+    pub audit_retention_days: Option<u32>,
+}
+
+#[derive(Debug, Args)]
+pub struct StoreShareArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+
+    /// Grantee email address or user ID.
+    #[arg(long, value_name = "EMAIL_OR_USER_ID")]
+    pub to: String,
+
+    /// Granted role: `editor`, `reader`, or `ai_asker` (`owner` cannot be granted).
+    #[arg(long, default_value = "reader", value_name = "ROLE")]
+    pub role: String,
+
+    /// Grant expiry TTL in hours (bounded by store policy max_grant_ttl_hours).
+    #[arg(long, value_name = "HOURS")]
+    pub ttl_hours: Option<u32>,
+
+    /// Block raw file downloads for this grantee (`true` or `false`; always true for ai_asker).
+    #[arg(long, value_name = "BOOL")]
+    pub deny_download_raw: Option<bool>,
+
+    /// Allow grantee to use private Context Memory Bridge sessions (`true` or `false`).
+    #[arg(long, value_name = "BOOL")]
+    pub allow_memory_bridge: Option<bool>,
+
+    /// Allow editor grantee to save Markdown snapshots into the Store (`true` or `false`).
+    #[arg(long, value_name = "BOOL")]
+    pub allow_snapshot: Option<bool>,
+
+    /// Optional friendly label for this share grant.
+    #[arg(long, value_name = "TEXT")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct StoreSharesArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+
+    /// Include revoked and expired grants.
+    #[arg(long)]
+    pub include_revoked: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StoreUnshareArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+
+    /// Grant identifier to revoke (`sgr_...`).
+    pub grant_id: String,
+}
+
+#[derive(Debug, Args)]
+pub struct StoreAuditArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+
+    /// Maximum audit events to return (1-200).
+    #[arg(long, default_value_t = 50, value_name = "N")]
+    pub limit: u32,
+
+    /// Filter by outcome (`allow` or `deny`).
+    #[arg(long, value_name = "OUTCOME")]
+    pub outcome: Option<String>,
+
+    /// Filter by action substring (e.g. `download`, `shares`, `ask`).
+    #[arg(long, value_name = "ACTION")]
+    pub action: Option<String>,
 }
 
 #[derive(Debug, Args)]

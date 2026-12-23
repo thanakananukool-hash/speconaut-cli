@@ -2255,7 +2255,7 @@ fn phase_n15_p4_mcp_stdio_jsonrpc_readonly_and_writes_guard() {
         .collect();
     assert_eq!(lines.len(), 4);
     assert_eq!(lines[0]["result"]["protocolVersion"], "2024-11-05");
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 19);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert!(lines[2]["result"]["content"][0]["text"].as_str().unwrap().contains("ocr"));
     assert_eq!(lines[3]["result"]["isError"], true);
@@ -2386,7 +2386,7 @@ fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
         .unwrap();
     assert!(chk_out.status.success(), "stderr: {}", String::from_utf8_lossy(&chk_out.stderr));
     let chk_json: Value = serde_json::from_slice(&chk_out.stdout).unwrap();
-    assert_eq!(chk_json["current_version"], "0.4.0");
+    assert_eq!(chk_json["current_version"], "0.5.0");
     assert_eq!(chk_json["latest_version"], "9.9.9");
     assert_eq!(chk_json["update_available"], true);
 
@@ -2409,7 +2409,7 @@ fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
         .unwrap();
     assert!(doc_out.status.success(), "stderr: {}", String::from_utf8_lossy(&doc_out.stderr));
     let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
-    assert_eq!(doc_json["cli_version"], "0.4.0");
+    assert_eq!(doc_json["cli_version"], "0.5.0");
     assert_eq!(doc_json["mcp_ready"], true);
     assert_eq!(doc_json["scopes_ready"]["account:read"], true);
     assert_eq!(doc_json["scopes_ready"]["tools:invoke"], true);
@@ -2444,7 +2444,7 @@ fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
     assert_eq!(lines.len(), 5);
     assert!(lines[0]["result"]["capabilities"]["resources"].is_object());
     assert!(lines[0]["result"]["capabilities"]["prompts"].is_object());
-    assert_eq!(lines[1]["result"]["resources"].as_array().unwrap().len(), 5);
+    assert_eq!(lines[1]["result"]["resources"].as_array().unwrap().len(), 6);
     assert!(lines[2]["result"]["contents"][0]["text"]
         .as_str()
         .unwrap()
@@ -2716,4 +2716,208 @@ fn phase_n18_memory_bridge_cli_and_mcp() {
     assert_eq!(lines[1]["result"]["isError"], false);
     assert_eq!(lines[2]["result"]["isError"], true);
     assert!(lines[2]["result"]["content"][0]["text"].as_str().unwrap().contains("mcp_writes_disabled"));
+}
+
+#[test]
+fn phase_n19_store_isolation_sharing_cli_and_mcp() {
+    let tmp = TempDir::new().unwrap();
+    let key = "sk_cli_test_token_n19";
+    let store_id = "store_0123456789abcdef01234567";
+    let grant_id = "sgr_0123456789abcdef0123";
+
+    let server = MockServer::start(Arc::new(move |req, _| {
+        if req.method == "GET" && req.path == "/v1/stores/shared" {
+            return (
+                200,
+                json!({
+                    "ok": true,
+                    "shared_stores": [{
+                        "id": "store_abcdefabcdefabcdefabcdef",
+                        "name": "Partner Vault",
+                        "status": "ready",
+                        "shared": true,
+                        "access_role": "ai_asker",
+                        "grant_id": "sgr_abcdefabcdefabcdefabcd",
+                        "deny_download_raw": true,
+                        "expires_at": "2027-01-01T00:00:00.000Z"
+                    }]
+                }),
+            );
+        }
+        if req.method == "GET" && req.path == format!("/v1/stores/{store_id}/policy") {
+            return (
+                200,
+                json!({
+                    "ok": true,
+                    "store_id": store_id,
+                    "active_shares_count": 1,
+                    "policy": {
+                        "store_id": store_id,
+                        "isolation_mode": "policy_shared",
+                        "allow_external_shares": true,
+                        "default_deny_download_raw": false,
+                        "max_grant_ttl_hours": 720,
+                        "audit_retention_days": 90
+                    }
+                }),
+            );
+        }
+        if req.method == "PATCH" && req.path == format!("/v1/stores/{store_id}/policy") {
+            return (
+                200,
+                json!({
+                    "ok": true,
+                    "store_id": store_id,
+                    "policy": {
+                        "store_id": store_id,
+                        "isolation_mode": "policy_shared",
+                        "allow_external_shares": true,
+                        "default_deny_download_raw": true,
+                        "max_grant_ttl_hours": 168,
+                        "audit_retention_days": 60
+                    }
+                }),
+            );
+        }
+        if req.method == "POST" && req.path == format!("/v1/stores/{store_id}/shares") {
+            return (
+                201,
+                json!({
+                    "ok": true,
+                    "store_id": store_id,
+                    "grant": {
+                        "grant_id": grant_id,
+                        "store_id": store_id,
+                        "role": "ai_asker",
+                        "grantee_email": "guest@example.com",
+                        "deny_download_raw": true,
+                        "allow_memory_bridge": true,
+                        "allow_snapshot": false,
+                        "status": "active",
+                        "expires_at": "2026-12-25T00:00:00.000Z"
+                    }
+                }),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with(&format!("/v1/stores/{store_id}/shares")) {
+            return (
+                200,
+                json!({
+                    "ok": true,
+                    "store_id": store_id,
+                    "shares": [{
+                        "grant_id": grant_id,
+                        "role": "ai_asker",
+                        "status": "active",
+                        "grantee_email": "guest@example.com",
+                        "deny_download_raw": true,
+                        "expires_at": "2026-12-25T00:00:00.000Z"
+                    }]
+                }),
+            );
+        }
+        if req.method == "DELETE" && req.path == format!("/v1/stores/{store_id}/shares/{grant_id}") {
+            return (
+                200,
+                json!({
+                    "ok": true,
+                    "store_id": store_id,
+                    "grant_id": grant_id,
+                    "revoked": true
+                }),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with(&format!("/v1/stores/{store_id}/audit")) {
+            return (
+                200,
+                json!({
+                    "ok": true,
+                    "store_id": store_id,
+                    "events": [{
+                        "event_id": "aud_1122334455667788",
+                        "store_id": store_id,
+                        "actor_id": "user_outsider",
+                        "role": "none",
+                        "action": "store:files:download",
+                        "outcome": "deny",
+                        "reason": "no_active_grant",
+                        "created_at": "2026-12-23T01:00:00.000Z"
+                    }]
+                }),
+            );
+        }
+        (404, json!({ "error": { "code": "not_found", "message": format!("unmocked {} {}", req.method, req.path) } }))
+    }));
+
+    let run = |args: &[&str]| {
+        cli_cmd(tmp.path(), &server.base_url)
+            .env("SPECONAUT_API_KEY", key)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // 1. stores shared --json
+    let out = run(&["--json", "stores", "shared"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["shared_stores"][0]["access_role"], "ai_asker");
+
+    // 2. stores policy GET & PATCH
+    let out = run(&["--json", "stores", "policy", store_id]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["policy"]["isolation_mode"], "policy_shared");
+
+    let out = run(&["--json", "stores", "policy", store_id, "--default-deny-download-raw", "true", "--max-grant-ttl-hours", "168", "--audit-retention-days", "60"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["policy"]["default_deny_download_raw"], true);
+
+    // 3. stores share, shares, unshare, audit
+    let out = run(&["--json", "stores", "share", store_id, "--to", "guest@example.com", "--role", "ai_asker", "--ttl-hours", "48", "--deny-download-raw", "true"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["grant"]["grant_id"], grant_id);
+
+    let out = run(&["--json", "stores", "shares", store_id]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["shares"].as_array().unwrap().len(), 1);
+
+    let out = run(&["--json", "stores", "unshare", store_id, grant_id]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["revoked"], true);
+
+    let out = run(&["--json", "stores", "audit", store_id, "--outcome", "deny", "--limit", "10"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["events"][0]["reason"], "no_active_grant");
+
+    // 4. MCP exposes 19 tools & 6 resources (incl. speconaut://docs/store-isolation-sharing), keeps share writes CLI-only
+    let mut mcp = cli_cmd(tmp.path(), &server.base_url)
+        .env("SPECONAUT_API_KEY", key)
+        .args(["mcp", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = format!(
+        "{}\n{}\n{}\n{}\n",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"resources/list","params":{}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"speconaut://docs/store-isolation-sharing"}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"speconaut_store_policy","arguments":{"store":store_id}}}),
+    );
+    mcp.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
+    let out = mcp.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0]["result"]["tools"].as_array().unwrap().len(), 19);
+    assert_eq!(lines[1]["result"]["resources"].as_array().unwrap().len(), 6);
+    assert!(lines[2]["result"]["contents"][0]["text"].as_str().unwrap().contains("Zero-Leakage Isolation"));
+    assert_eq!(lines[3]["result"]["isError"], false);
 }

@@ -1,6 +1,6 @@
 # Speconaut Customer CLI (`speconaut`)
 
-Official Rust CLI for **Speconaut** — authenticate safely via browser device flow, verify wallet & scopes, run 56 metered API tools with USD spend guardrails, manage Store Vaults by Country · City location, use the off-quota Context & Memory Bridge (multi-LLM export + Snapshot), self-update fail-closed, and expose a native stdio MCP server (16 tools, 5 resources, 2 prompts) for AI agents.
+Official Rust CLI for **Speconaut** (`v0.5.0`) — authenticate safely via browser device flow, verify wallet & scopes, run 56 metered API tools with USD spend guardrails, manage isolated Store Vaults with policy-based sharing (`owner`/`editor`/`reader`/`ai_asker`, `deny_download_raw`, TTL grants, audit logs), use the off-quota Context & Memory Bridge (multi-LLM export + Snapshot), self-update fail-closed, and expose a native stdio MCP server (19 tools, 6 resources, 2 prompts) for AI agents.
 
 - Dedicated CLI & MCP Docs: https://www.speconaut.com/cli/
 - Machine-Readable Agent Index: https://www.speconaut.com/llms.txt
@@ -50,6 +50,10 @@ speconaut stores sync ./assets "Agent Vault" --dry-run
 speconaut stores search store_0123456789abcdef01234567 "invoice" --location singapore
 speconaut stores ask store_0123456789abcdef01234567 "Summarize totals." --explain
 speconaut stores backfill store_0123456789abcdef01234567 --dry-run
+speconaut stores shared
+speconaut stores policy store_0123456789abcdef01234567 --default-deny-download-raw true
+speconaut stores share store_0123456789abcdef01234567 --to guest@example.com --role ai_asker --deny-download-raw true --ttl-hours 48
+speconaut stores audit store_0123456789abcdef01234567 --outcome deny --limit 20
 speconaut mcp config
 speconaut mcp serve --allow-writes --max-usd 0.10
 ```
@@ -80,8 +84,8 @@ speconaut mcp serve --allow-writes --max-usd 0.10
 
 - `speconaut mcp serve` starts in **read-only mode by default** (`--allow-writes` explicitly unlocks metered/mutating tools). Explicit `store` ID is required for `speconaut_search_store` and `speconaut_ask_store` unless pinned with `--store <STORE_ID>`. It exposes:
 
-- **16 tools**: `speconaut_whoami`, `speconaut_list_tools`, `speconaut_describe_tool`, `speconaut_list_stores`, `speconaut_list_store_files`, `speconaut_search_store`, `speconaut_get_artifact_meta`, `speconaut_list_jobs`, `speconaut_inspect_job`, `speconaut_memory_context`, `speconaut_ask_store`, `speconaut_run_tool`, `speconaut_enrich_artifact_meta`, `speconaut_memory_create`, `speconaut_memory_append`, `speconaut_memory_snapshot`
-- **5 resources**: `speconaut://docs/quickstart`, `speconaut://docs/exit-codes`, `speconaut://docs/scopes`, `speconaut://docs/mcp-guardrails`, `speconaut://docs/memory-bridge`
+- **19 tools**: `speconaut_whoami`, `speconaut_list_tools`, `speconaut_describe_tool`, `speconaut_list_stores`, `speconaut_list_shared_stores`, `speconaut_store_policy`, `speconaut_store_audit`, `speconaut_list_store_files`, `speconaut_search_store`, `speconaut_get_artifact_meta`, `speconaut_list_jobs`, `speconaut_inspect_job`, `speconaut_memory_context`, `speconaut_ask_store`, `speconaut_run_tool`, `speconaut_enrich_artifact_meta`, `speconaut_memory_create`, `speconaut_memory_append`, `speconaut_memory_snapshot` (share grant creation/revocation remain CLI-only)
+- **6 resources**: `speconaut://docs/quickstart`, `speconaut://docs/exit-codes`, `speconaut://docs/scopes`, `speconaut://docs/mcp-guardrails`, `speconaut://docs/memory-bridge`, `speconaut://docs/store-isolation-sharing`
 - **2 prompts**: `run-tool-safely`, `search-and-answer-store`
 
 ## Security Design

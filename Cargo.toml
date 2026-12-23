@@ -1,6 +1,6 @@
 [package]
 name = "speconaut-cli"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Speconaut Customer CLI for device-flow auth, wallet/whoami checks, Ask AI, and metered Tools execution."
 license = "Apache-2.0"
