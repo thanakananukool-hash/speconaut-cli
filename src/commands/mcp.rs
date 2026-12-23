@@ -157,7 +157,76 @@ fn mcp_tools_manifest(allow_writes: bool) -> Vec<Value> {
                     "question": { "type": "string" },
                     "location": { "type": "string", "description": "Optional storage location Country · City filter" },
                     "tool": { "type": "string" },
+                    "session_id": { "type": "string", "description": "Optional ephemeral memory session ID (mem_...)" },
                     "conversation_context": { "type": "object" }
+                }
+            }
+        }),
+        json!({
+            "name": "speconaut_memory_context",
+            "description": "Export temporary off-quota context memory for a Store session (openai/anthropic/gemini/speconaut/markdown).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session_id"],
+                "properties": {
+                    "store": { "type": "string", "description": "Explicit Store ID (required unless --store pinned)" },
+                    "session_id": { "type": "string" },
+                    "format": { "type": "string", "enum": ["all", "openai", "anthropic", "gemini", "speconaut", "markdown"] }
+                }
+            }
+        }),
+        json!({
+            "name": "speconaut_memory_create",
+            "description": if allow_writes {
+                "Create a temporary off-quota TTL memory session bound to a Store (requires --allow-writes)."
+            } else {
+                "Create a temporary off-quota TTL memory session (DISABLED: restart with --allow-writes)."
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "store": { "type": "string" },
+                    "title": { "type": "string" },
+                    "ttl_hours": { "type": "integer", "minimum": 1, "maximum": 168 },
+                    "max_turns": { "type": "integer", "minimum": 4, "maximum": 100 },
+                    "seed_handoff_from": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "speconaut_memory_append",
+            "description": if allow_writes {
+                "Append a turn to a temporary memory session with auto-compaction and boundary warning (requires --allow-writes)."
+            } else {
+                "Append a turn to a temporary memory session (DISABLED: restart with --allow-writes)."
+            },
+            "inputSchema": {
+                "type": "object",
+                "required": ["session_id"],
+                "properties": {
+                    "store": { "type": "string" },
+                    "session_id": { "type": "string" },
+                    "user_message": { "type": "string" },
+                    "assistant_message": { "type": "string" },
+                    "role": { "type": "string" },
+                    "content": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "speconaut_memory_snapshot",
+            "description": if allow_writes {
+                "Save a permanent Markdown snapshot artifact of a memory session inside the Store (requires --allow-writes)."
+            } else {
+                "Save a permanent Markdown snapshot of a memory session (DISABLED: restart with --allow-writes)."
+            },
+            "inputSchema": {
+                "type": "object",
+                "required": ["session_id"],
+                "properties": {
+                    "store": { "type": "string" },
+                    "session_id": { "type": "string" },
+                    "filename": { "type": "string" }
                 }
             }
         }),
@@ -349,7 +418,22 @@ async fn execute_mcp_tool(
             let clean = validate_safe_segment(jid, "job_id")?;
             ctx.api.get_job_by_id(&token, clean).await
         }
-        "speconaut_ask_store" | "speconaut_run_tool" | "speconaut_enrich_artifact_meta" => {
+        "speconaut_memory_context" => {
+            let (token, _) = ctx.require_credential()?;
+            let explicit_store = default_store.ok_or_else(|| CliError::Usage {
+                code: "missing_store_id".into(),
+                message: "Explicit 'store' argument is required for speconaut_memory_context.".into(),
+            })?;
+            let store_id = resolve_store_ref(ctx, &token, Some(explicit_store)).await?;
+            let sid = args.get("session_id").and_then(Value::as_str).ok_or_else(|| CliError::Usage {
+                code: "missing_session_id".into(),
+                message: "session_id is required.".into(),
+            })?;
+            let clean_sid = validate_safe_segment(sid, "session_id")?;
+            let fmt = args.get("format").and_then(Value::as_str).unwrap_or("all");
+            ctx.api.get_memory_context(&token, &store_id, clean_sid, fmt).await
+        }
+        "speconaut_ask_store" | "speconaut_run_tool" | "speconaut_enrich_artifact_meta" | "speconaut_memory_create" | "speconaut_memory_append" | "speconaut_memory_snapshot" => {
             if !serve_args.allow_writes {
                 return Err(CliError::Usage {
                     code: "mcp_writes_disabled".into(),
@@ -378,10 +462,46 @@ async fn execute_mcp_tool(
                     let location = args.get("location").and_then(Value::as_str);
                     let tool = args.get("tool").and_then(Value::as_str);
                     let conv_ctx = args.get("conversation_context");
+                    let session_id = args.get("session_id").and_then(Value::as_str);
                     let idem = format!("mcp_{}", Uuid::new_v4());
                     ctx.api
-                        .ask_store(&token, &store_id, question, location, tool, conv_ctx, &idem, 1)
+                        .ask_store(&token, &store_id, question, location, tool, conv_ctx, session_id, &idem, 1)
                         .await
+                }
+                "speconaut_memory_create" => {
+                    let explicit_store = default_store.ok_or_else(|| CliError::Usage {
+                        code: "missing_store_id".into(),
+                        message: "Explicit 'store' argument is required for speconaut_memory_create.".into(),
+                    })?;
+                    let store_id = resolve_store_ref(ctx, &token, Some(explicit_store)).await?;
+                    ctx.api.create_memory_session(&token, &store_id, args).await
+                }
+                "speconaut_memory_append" => {
+                    let explicit_store = default_store.ok_or_else(|| CliError::Usage {
+                        code: "missing_store_id".into(),
+                        message: "Explicit 'store' argument is required for speconaut_memory_append.".into(),
+                    })?;
+                    let store_id = resolve_store_ref(ctx, &token, Some(explicit_store)).await?;
+                    let sid = args.get("session_id").and_then(Value::as_str).ok_or_else(|| CliError::Usage {
+                        code: "missing_session_id".into(),
+                        message: "session_id is required.".into(),
+                    })?;
+                    let clean_sid = validate_safe_segment(sid, "session_id")?;
+                    ctx.api.append_memory_turn(&token, &store_id, clean_sid, args).await
+                }
+                "speconaut_memory_snapshot" => {
+                    let explicit_store = default_store.ok_or_else(|| CliError::Usage {
+                        code: "missing_store_id".into(),
+                        message: "Explicit 'store' argument is required for speconaut_memory_snapshot.".into(),
+                    })?;
+                    let store_id = resolve_store_ref(ctx, &token, Some(explicit_store)).await?;
+                    let sid = args.get("session_id").and_then(Value::as_str).ok_or_else(|| CliError::Usage {
+                        code: "missing_session_id".into(),
+                        message: "session_id is required.".into(),
+                    })?;
+                    let clean_sid = validate_safe_segment(sid, "session_id")?;
+                    let fname = args.get("filename").and_then(Value::as_str);
+                    ctx.api.snapshot_memory_session(&token, &store_id, clean_sid, fname).await
                 }
                 "speconaut_run_tool" => {
                     let tid = args
@@ -496,6 +616,12 @@ fn mcp_resources_manifest() -> Vec<Value> {
             "description": "Read-only default, --allow-writes, --max-usd budget cap, and --store pinning rules.",
             "mimeType": "text/markdown"
         }),
+        json!({
+            "uri": "speconaut://docs/memory-bridge",
+            "name": "Context & Memory Bridge Tool",
+            "description": "Off-quota TTL sessions, sliding window compaction, hard boundary warning, multi-LLM export, and explicit Store Snapshot.",
+            "mimeType": "text/markdown"
+        }),
     ]
 }
 
@@ -553,11 +679,19 @@ Run `speconaut doctor --json` to inspect `scopes_ready` and `missing_recommended
         ),
         "speconaut://docs/mcp-guardrails" => Some(
             "# Speconaut MCP Server Guardrails\n\n\
-- **Read-only by default**: `speconaut mcp serve` exposes inspection tools freely and blocks metered/mutating calls (`speconaut_run_tool`, `speconaut_ask_store`, `speconaut_enrich_artifact_meta`) with `mcp_writes_disabled`.\n\
+- **Read-only by default**: `speconaut mcp serve` exposes inspection tools freely and blocks metered/mutating calls (`speconaut_run_tool`, `speconaut_ask_store`, `speconaut_enrich_artifact_meta`, `speconaut_memory_create/append/snapshot`) with `mcp_writes_disabled`.\n\
 - **Opt-in writes**: restart with `--allow-writes` to permit metered/mutating calls.\n\
 - **Budget cap**: add `--max-usd 0.10` to reject any `speconaut_run_tool` exceeding your USD cap before billing.\n\
 - **Store pinning**: add `--store <id-or-name>` to pin default Vault operations to one store.\n\
 - **No secret leakage**: authenticated requests enforce HTTPS (except loopback) with redirects disabled; pre-signed cloud transfers never send `Authorization`.\n",
+        ),
+        "speconaut://docs/memory-bridge" => Some(
+            "# Speconaut Context & Memory Bridge\n\n\
+- **Off-quota TTL Cache**: Temporary sessions expire automatically (default 24h, max 168h) and consume 0 bytes of Store quota.\n\
+- **Sliding Window & Compaction**: Keeps latest N raw turns and folds older turns into `rolling_summary` and `key_facts`.\n\
+- **Hard Boundary Warning**: `healthy` (<75%), `warn_compact` (75-94%), `boundary_reached` (>=95% or max_turns -> HTTP 409 + `handoff_summary`, $0.00 charged on `stores ask --session`).\n\
+- **Multi-LLM Export**: `speconaut memory context <STORE_ID> <SESSION_ID> --format openai|anthropic|gemini|speconaut|markdown`.\n\
+- **Explicit Save Snapshot**: `speconaut memory snapshot <STORE_ID> <SESSION_ID>` writes a permanent searchable `.md` artifact (`content_role: chat_memory_snapshot`) into `<STORE_ID>`.\n",
         ),
         _ => None,
     }

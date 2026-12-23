@@ -594,6 +594,7 @@ async fn run_ask(ctx: &RuntimeContext, args: &StoreAskArgs) -> Result<(), CliErr
             args.location.as_deref(),
             args.tool.as_deref(),
             context_val.as_ref(),
+            args.session.as_deref(),
             &idempotency_key,
             args.retries,
         )
@@ -654,6 +655,19 @@ async fn run_ask(ctx: &RuntimeContext, args: &StoreAskArgs) -> Result<(), CliErr
             let loc = h.get("storage_location").and_then(Value::as_str).unwrap_or("-");
             let score = h.get("score").and_then(Value::as_f64).unwrap_or(0.0);
             println!("    - {id} [{loc}] score={score:.1}");
+        }
+    }
+    if let Some(mem) = payload.get("memory_session").and_then(Value::as_object) {
+        let sid = mem.get("session_id").and_then(Value::as_str).unwrap_or("-");
+        let tc = mem.get("turn_count").and_then(Value::as_u64).unwrap_or(0);
+        let mt = mem.get("max_turns").and_then(Value::as_u64).unwrap_or(0);
+        let st = mem.get("status").and_then(Value::as_str).unwrap_or("-");
+        println!("\nMemory: {sid} | {tc}/{mt} turns | status={st}");
+        if let Some(w) = mem.get("warning").and_then(Value::as_str) {
+            eprintln!("Memory warning: {w}");
+        }
+        if let Some(rec) = mem.get("recommendation").and_then(Value::as_str) {
+            eprintln!("Memory next step: {rec}");
         }
     }
     if let Some(usage) = payload.get("usage").and_then(Value::as_object) {

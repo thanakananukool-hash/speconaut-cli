@@ -2255,7 +2255,7 @@ fn phase_n15_p4_mcp_stdio_jsonrpc_readonly_and_writes_guard() {
         .collect();
     assert_eq!(lines.len(), 4);
     assert_eq!(lines[0]["result"]["protocolVersion"], "2024-11-05");
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 16);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert!(lines[2]["result"]["content"][0]["text"].as_str().unwrap().contains("ocr"));
     assert_eq!(lines[3]["result"]["isError"], true);
@@ -2386,7 +2386,7 @@ fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
         .unwrap();
     assert!(chk_out.status.success(), "stderr: {}", String::from_utf8_lossy(&chk_out.stderr));
     let chk_json: Value = serde_json::from_slice(&chk_out.stdout).unwrap();
-    assert_eq!(chk_json["current_version"], "0.3.0");
+    assert_eq!(chk_json["current_version"], "0.4.0");
     assert_eq!(chk_json["latest_version"], "9.9.9");
     assert_eq!(chk_json["update_available"], true);
 
@@ -2409,7 +2409,7 @@ fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
         .unwrap();
     assert!(doc_out.status.success(), "stderr: {}", String::from_utf8_lossy(&doc_out.stderr));
     let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
-    assert_eq!(doc_json["cli_version"], "0.3.0");
+    assert_eq!(doc_json["cli_version"], "0.4.0");
     assert_eq!(doc_json["mcp_ready"], true);
     assert_eq!(doc_json["scopes_ready"]["account:read"], true);
     assert_eq!(doc_json["scopes_ready"]["tools:invoke"], true);
@@ -2444,7 +2444,7 @@ fn phase_n16_update_doctor_help_and_mcp_resources_prompts() {
     assert_eq!(lines.len(), 5);
     assert!(lines[0]["result"]["capabilities"]["resources"].is_object());
     assert!(lines[0]["result"]["capabilities"]["prompts"].is_object());
-    assert_eq!(lines[1]["result"]["resources"].as_array().unwrap().len(), 4);
+    assert_eq!(lines[1]["result"]["resources"].as_array().unwrap().len(), 5);
     assert!(lines[2]["result"]["contents"][0]["text"]
         .as_str()
         .unwrap()
@@ -2564,4 +2564,156 @@ fn phase_n17_strict_store_id_location_explain_context_stdin_and_backfill() {
     let bf_json: Value = serde_json::from_slice(&bf_out.stdout).unwrap();
     assert_eq!(bf_json["dry_run"], true);
     assert_eq!(bf_json["missing_count"], 2);
+}
+
+#[test]
+fn phase_n18_memory_bridge_cli_and_mcp() {
+    let tmp = TempDir::new().unwrap();
+    let key = "sk_cli_n18_0123456789abcdef0123456789";
+    let store_id = "store_0123456789abcdef01234567";
+    let sess_id = "mem_0123456789abcdef0123";
+
+    let server = MockServer::start(Arc::new(move |req, _idx| {
+        if req.path == format!("/v1/stores/{store_id}/memory/sessions") && req.method == "POST" {
+            return (201, json!({
+                "ok": true,
+                "session": {
+                    "session_id": sess_id,
+                    "store_id": store_id,
+                    "title": "Audit",
+                    "expires_at": "2026-12-24T00:00:00.000Z",
+                    "limits": { "max_turns": 10 },
+                    "boundary": { "status": "healthy", "turn_count": 0, "max_turns": 10 }
+                }
+            }));
+        }
+        if req.path == format!("/v1/stores/{store_id}/memory/sessions") && req.method == "GET" {
+            return (200, json!({
+                "ok": true,
+                "sessions": [{
+                    "session_id": sess_id,
+                    "title": "Audit",
+                    "expires_at": "2026-12-24T00:00:00.000Z",
+                    "boundary": { "status": "healthy", "turn_count": 1, "max_turns": 10 }
+                }]
+            }));
+        }
+        if req.path == format!("/v1/stores/{store_id}/memory/sessions/{sess_id}/turns") {
+            return (200, json!({
+                "ok": true,
+                "compacted": false,
+                "boundary": { "status": "warn_compact", "turn_count": 8, "max_turns": 10, "warning": "Context is 80% full." }
+            }));
+        }
+        if req.path.starts_with(&format!("/v1/stores/{store_id}/memory/sessions/{sess_id}/context")) {
+            return (200, json!({
+                "ok": true,
+                "session_id": sess_id,
+                "openai": [{ "role": "system", "content": "Store Scope" }]
+            }));
+        }
+        if req.path == format!("/v1/stores/{store_id}/memory/sessions/{sess_id}/compact") {
+            return (200, json!({ "ok": true, "compacted": true, "folded_messages": 4, "method": "deterministic_fold" }));
+        }
+        if req.path == format!("/v1/stores/{store_id}/memory/sessions/{sess_id}/handoff") {
+            return (200, json!({
+                "ok": true,
+                "handoff": { "recommended_starter_prompt": "Continuing work from mem_0123..." },
+                "next_session": { "session_id": "mem_ffffffffffffffffffff" }
+            }));
+        }
+        if req.path == format!("/v1/stores/{store_id}/memory/sessions/{sess_id}/snapshot") {
+            return (201, json!({
+                "ok": true,
+                "filename": "audit-snap.md",
+                "artifact_id": "art_snap_99",
+                "content_role": "chat_memory_snapshot"
+            }));
+        }
+        if req.path == format!("/v1/stores/{store_id}/memory/sessions/{sess_id}") && req.method == "DELETE" {
+            return (200, json!({ "ok": true, "deleted": true }));
+        }
+        if req.path == format!("/v1/stores/{store_id}/ask") {
+            let b: Value = serde_json::from_str(&req.body).unwrap_or(json!({}));
+            return (200, json!({
+                "ok": true,
+                "answer": "Answer with memory",
+                "memory_session": { "session_id": b["session_id"], "turn_count": 2, "max_turns": 10, "status": "healthy" },
+                "usage": { "charge_usd": "0.000200", "total_tokens": 300 }
+            }));
+        }
+        (404, json!({ "code": "not_found", "error": req.path }))
+    }));
+
+    // 1. memory create/list/append/context/compact/handoff/snapshot/delete
+    let c = cli_cmd(tmp.path(), &server.base_url).env("SPECONAUT_API_KEY", key)
+        .args(["memory", "create", store_id, "--title", "Audit", "--max-turns", "10"]).output().unwrap();
+    assert!(c.status.success(), "stderr: {}", String::from_utf8_lossy(&c.stderr));
+    assert!(String::from_utf8_lossy(&c.stdout).contains(sess_id));
+
+    let l = cli_cmd(tmp.path(), &server.base_url).env("SPECONAUT_API_KEY", key)
+        .args(["memory", "list", store_id]).output().unwrap();
+    assert!(l.status.success());
+    assert!(String::from_utf8_lossy(&l.stdout).contains("Audit"));
+
+    let a = cli_cmd(tmp.path(), &server.base_url).env("SPECONAUT_API_KEY", key)
+        .args(["memory", "append", store_id, sess_id, "--user", "hi", "--assistant", "hello"]).output().unwrap();
+    assert!(a.status.success());
+    assert!(String::from_utf8_lossy(&a.stderr).contains("80%"));
+
+    let ctx_out = cli_cmd(tmp.path(), &server.base_url).env("SPECONAUT_API_KEY", key)
+        .args(["memory", "context", store_id, sess_id, "--format", "openai"]).output().unwrap();
+    assert!(ctx_out.status.success());
+    let ctx_json: Value = serde_json::from_slice(&ctx_out.stdout).unwrap();
+    assert_eq!(ctx_json["openai"][0]["role"], "system");
+
+    let comp = cli_cmd(tmp.path(), &server.base_url).env("SPECONAUT_API_KEY", key)
+        .args(["memory", "compact", store_id, sess_id]).output().unwrap();
+    assert!(comp.status.success());
+    assert!(String::from_utf8_lossy(&comp.stdout).contains("folded_messages=4"));
+
+    let ho = cli_cmd(tmp.path(), &server.base_url).env("SPECONAUT_API_KEY", key)
+        .args(["memory", "handoff", store_id, sess_id, "--create-next"]).output().unwrap();
+    assert!(ho.status.success());
+    assert!(String::from_utf8_lossy(&ho.stdout).contains("mem_ffffffffffffffffffff"));
+
+    let snap = cli_cmd(tmp.path(), &server.base_url).env("SPECONAUT_API_KEY", key)
+        .args(["memory", "snapshot", store_id, sess_id, "--filename", "audit-snap.md"]).output().unwrap();
+    assert!(snap.status.success());
+    assert!(String::from_utf8_lossy(&snap.stdout).contains("art_snap_99"));
+
+    let del = cli_cmd(tmp.path(), &server.base_url).env("SPECONAUT_API_KEY", key)
+        .args(["memory", "delete", store_id, sess_id, "--yes"]).output().unwrap();
+    assert!(del.status.success());
+
+    // 2. stores ask --session prints Memory footer
+    let ask_out = cli_cmd(tmp.path(), &server.base_url).env("SPECONAUT_API_KEY", key)
+        .args(["stores", "ask", store_id, "--session", sess_id, "Continue"]).output().unwrap();
+    assert!(ask_out.status.success(), "stderr: {}", String::from_utf8_lossy(&ask_out.stderr));
+    assert!(String::from_utf8_lossy(&ask_out.stdout).contains("Memory: mem_0123456789abcdef0123 | 2/10 turns | status=healthy"));
+
+    // 3. MCP read-only exposes speconaut_memory_context & speconaut://docs/memory-bridge, blocks speconaut_memory_create
+    let mut mcp = cli_cmd(tmp.path(), &server.base_url)
+        .env("SPECONAUT_API_KEY", key)
+        .args(["mcp", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = format!(
+        "{}\n{}\n{}\n",
+        json!({"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"speconaut://docs/memory-bridge"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"speconaut_memory_context","arguments":{"store":store_id,"session_id":sess_id,"format":"openai"}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"speconaut_memory_create","arguments":{"store":store_id}}}),
+    );
+    mcp.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
+    let out = mcp.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0]["result"]["contents"][0]["text"].as_str().unwrap().contains("Off-quota TTL Cache"));
+    assert_eq!(lines[1]["result"]["isError"], false);
+    assert_eq!(lines[2]["result"]["isError"], true);
+    assert!(lines[2]["result"]["content"][0]["text"].as_str().unwrap().contains("mcp_writes_disabled"));
 }

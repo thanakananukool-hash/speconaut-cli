@@ -55,6 +55,8 @@ pub enum Commands {
     Config(ConfigArgs),
     /// Check prepaid USD wallet balance, $5 instant-pay status, and store slots.
     Wallet,
+    /// Manage temporary off-quota Store-scoped context & memory bridge sessions.
+    Memory(MemoryArgs),
     /// Run a native stdio MCP server for AI agents (Claude Code, Cursor, Antigravity).
     Mcp(McpArgs),
     /// Check API reachability, auth scopes, wallet balance, and Store readiness.
@@ -841,6 +843,10 @@ pub struct StoreAskArgs {
     #[arg(long, value_name = "PATH")]
     pub context_file: Option<PathBuf>,
 
+    /// Optional ephemeral Memory Bridge session ID to hydrate context and record this turn.
+    #[arg(long, value_name = "SESSION_ID")]
+    pub session: Option<String>,
+
     /// Print retrieval diagnostics (answer_mode, directory_route, query_plan, hit scores, latency, tokens).
     #[arg(long)]
     pub explain: bool,
@@ -915,6 +921,142 @@ pub struct UpdateArgs {
     /// Reinstall even when already running the target version.
     #[arg(long)]
     pub force: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct MemoryArgs {
+    #[command(subcommand)]
+    pub action: MemorySubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MemorySubcommand {
+    /// Create a temporary off-quota TTL memory session bound strictly to <STORE_ID>.
+    Create(MemoryCreateArgs),
+    /// List active (non-expired) memory sessions for <STORE_ID>.
+    List(MemoryStoreOnlyArgs),
+    /// Inspect a memory session, boundary metrics, facts, and recent turns.
+    Inspect(MemorySessionRefArgs),
+    /// Append a user/assistant turn or pair into a memory session (auto-compacts near window limit).
+    Append(MemoryAppendArgs),
+    /// Export ready-to-paste context for OpenAI, Anthropic, Gemini, Speconaut, or Markdown.
+    Context(MemoryContextArgs),
+    /// Compact older raw turns into rolling summary and key facts.
+    Compact(MemorySessionRefArgs),
+    /// Generate a clean handoff summary (optionally spawning a fresh continuation session).
+    Handoff(MemoryHandoffArgs),
+    /// Save a permanent Markdown snapshot artifact inside <STORE_ID> (chat_memory_snapshot).
+    Snapshot(MemorySnapshotArgs),
+    /// Delete a temporary memory session immediately.
+    Delete(MemoryDeleteArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct MemoryStoreOnlyArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+}
+
+#[derive(Debug, Args)]
+pub struct MemorySessionRefArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+    /// Memory session ID (mem_...).
+    pub session_id: String,
+}
+
+#[derive(Debug, Args)]
+pub struct MemoryCreateArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+    /// Friendly session title.
+    #[arg(long, value_name = "NAME")]
+    pub title: Option<String>,
+    /// Auto-expiry TTL in hours (1-168).
+    #[arg(long, default_value_t = 24, value_name = "HOURS")]
+    pub ttl_hours: u32,
+    /// Maximum conversational turns before hard boundary stop (4-100).
+    #[arg(long, default_value_t = 20, value_name = "N")]
+    pub max_turns: u32,
+    /// Maximum estimated context tokens before hard boundary stop (1000-64000).
+    #[arg(long, default_value_t = 12000, value_name = "N")]
+    pub max_tokens: u32,
+    /// Recent raw turn pairs kept uncompacted (2-20).
+    #[arg(long, default_value_t = 6, value_name = "N")]
+    pub window_turns: u32,
+    /// Seed this fresh session from an existing session's handoff summary in the same Store.
+    #[arg(long, value_name = "SESSION_ID")]
+    pub from_handoff: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct MemoryAppendArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+    /// Memory session ID (mem_...).
+    pub session_id: String,
+    /// User message text (for pair append).
+    #[arg(long, value_name = "TEXT")]
+    pub user: Option<String>,
+    /// Assistant message text (for pair append).
+    #[arg(long, value_name = "TEXT")]
+    pub assistant: Option<String>,
+    /// Single message role (`user` or `assistant`).
+    #[arg(long, value_name = "ROLE")]
+    pub role: Option<String>,
+    /// Single message content (pass '-' to read from stdin).
+    #[arg(long, value_name = "TEXT")]
+    pub content: Option<String>,
+    /// Optional model label recorded on assistant turn.
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct MemoryContextArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+    /// Memory session ID (mem_...).
+    pub session_id: String,
+    /// Export format: all, openai, anthropic, gemini, speconaut, or markdown.
+    #[arg(long, default_value = "all", value_name = "FMT")]
+    pub format: String,
+}
+
+#[derive(Debug, Args)]
+pub struct MemoryHandoffArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+    /// Memory session ID (mem_...).
+    pub session_id: String,
+    /// Automatically create a fresh continuation session seeded with the handoff summary.
+    #[arg(long)]
+    pub create_next: bool,
+    /// Optional title for the new session when --create-next is set.
+    #[arg(long, value_name = "NAME")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct MemorySnapshotArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+    /// Memory session ID (mem_...).
+    pub session_id: String,
+    /// Optional custom Markdown filename inside the Store.
+    #[arg(long, value_name = "NAME")]
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct MemoryDeleteArgs {
+    /// Target store identifier (required).
+    pub store_id: String,
+    /// Memory session ID (mem_...).
+    pub session_id: String,
+    /// Skip confirmation prompt.
+    #[arg(short = 'y', long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Args)]

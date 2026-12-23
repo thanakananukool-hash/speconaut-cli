@@ -988,6 +988,7 @@ impl ApiClient {
         location: Option<&str>,
         tool: Option<&str>,
         conversation_context: Option<&Value>,
+        session_id: Option<&str>,
         idempotency_key: &str,
         max_retries: u32,
     ) -> Result<Value, CliError> {
@@ -1003,6 +1004,9 @@ impl ApiClient {
         }
         if let Some(ctx_val) = conversation_context {
             body_map.insert("conversation_context".into(), ctx_val.clone());
+        }
+        if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+            body_map.insert("session_id".into(), json!(sid.trim()));
         }
         let body = Value::Object(body_map);
         loop {
@@ -1367,5 +1371,141 @@ impl ApiClient {
             &json!({}),
         )
         .await
+    }
+
+    pub async fn create_memory_session(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        body: &Value,
+    ) -> Result<Value, CliError> {
+        self.post_json_authed(token, &format!("/v1/stores/{store_id}/memory/sessions"), body)
+            .await
+    }
+
+    pub async fn list_memory_sessions(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+    ) -> Result<Value, CliError> {
+        self.get_json_authed(token, &format!("/v1/stores/{store_id}/memory/sessions"))
+            .await
+    }
+
+    pub async fn inspect_memory_session(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        session_id: &str,
+    ) -> Result<Value, CliError> {
+        self.get_json_authed(
+            token,
+            &format!("/v1/stores/{store_id}/memory/sessions/{session_id}"),
+        )
+        .await
+    }
+
+    pub async fn append_memory_turn(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        session_id: &str,
+        body: &Value,
+    ) -> Result<Value, CliError> {
+        self.post_json_authed(
+            token,
+            &format!("/v1/stores/{store_id}/memory/sessions/{session_id}/turns"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn get_memory_context(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        session_id: &str,
+        format: &str,
+    ) -> Result<Value, CliError> {
+        self.get_json_authed(
+            token,
+            &format!("/v1/stores/{store_id}/memory/sessions/{session_id}/context?format={format}"),
+        )
+        .await
+    }
+
+    pub async fn compact_memory_session(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        session_id: &str,
+        force: bool,
+    ) -> Result<Value, CliError> {
+        self.post_json_authed(
+            token,
+            &format!("/v1/stores/{store_id}/memory/sessions/{session_id}/compact"),
+            &json!({ "force": force }),
+        )
+        .await
+    }
+
+    pub async fn handoff_memory_session(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        session_id: &str,
+        body: &Value,
+    ) -> Result<Value, CliError> {
+        self.post_json_authed(
+            token,
+            &format!("/v1/stores/{store_id}/memory/sessions/{session_id}/handoff"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn snapshot_memory_session(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        session_id: &str,
+        filename: Option<&str>,
+    ) -> Result<Value, CliError> {
+        let mut body = serde_json::Map::new();
+        if let Some(f) = filename.filter(|s| !s.trim().is_empty()) {
+            body.insert("filename".into(), json!(f.trim()));
+        }
+        self.post_json_authed(
+            token,
+            &format!("/v1/stores/{store_id}/memory/sessions/{session_id}/snapshot"),
+            &Value::Object(body),
+        )
+        .await
+    }
+
+    pub async fn delete_memory_session(
+        &self,
+        token: &SecretToken,
+        store_id: &str,
+        session_id: &str,
+    ) -> Result<Value, CliError> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("/v1/stores/{store_id}/memory/sessions/{session_id}")))
+            .headers(Self::auth_headers(token)?)
+            .send()
+            .await
+            .map_err(|e| CliError::Network(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await.map_err(|e| CliError::Network(e.to_string()))?;
+        if status >= 400 {
+            return Err(Self::parse_api_error(status, &text));
+        }
+        serde_json::from_str::<Value>(&text).map_err(|e| CliError::Api {
+            code: "invalid_response".into(),
+            message: format!("Malformed delete memory session response: {e}"),
+            status,
+            request_id: None,
+        })
     }
 }

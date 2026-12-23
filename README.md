@@ -1,6 +1,6 @@
 # Speconaut Customer CLI (`speconaut`)
 
-Official Rust CLI for **Speconaut** — authenticate safely via browser device flow, verify wallet & scopes, run 56 metered API tools with USD spend guardrails, manage 5-cloud Vault stores & Directory V3 indexes, self-update fail-closed, and expose a native stdio MCP server (12 tools, 4 resources, 2 prompts) for AI agents.
+Official Rust CLI for **Speconaut** — authenticate safely via browser device flow, verify wallet & scopes, run 56 metered API tools with USD spend guardrails, manage Store Vaults by Country · City location, use the off-quota Context & Memory Bridge (multi-LLM export + Snapshot), self-update fail-closed, and expose a native stdio MCP server (16 tools, 5 resources, 2 prompts) for AI agents.
 
 - Dedicated CLI & MCP Docs: https://www.speconaut.com/cli/
 - Machine-Readable Agent Index: https://www.speconaut.com/llms.txt
@@ -80,8 +80,8 @@ speconaut mcp serve --allow-writes --max-usd 0.10
 
 - `speconaut mcp serve` starts in **read-only mode by default** (`--allow-writes` explicitly unlocks metered/mutating tools). Explicit `store` ID is required for `speconaut_search_store` and `speconaut_ask_store` unless pinned with `--store <STORE_ID>`. It exposes:
 
-- **12 tools**: `speconaut_whoami`, `speconaut_list_tools`, `speconaut_describe_tool`, `speconaut_list_stores`, `speconaut_list_store_files`, `speconaut_search_store`, `speconaut_get_artifact_meta`, `speconaut_list_jobs`, `speconaut_inspect_job`, `speconaut_ask_store`, `speconaut_run_tool`, `speconaut_enrich_artifact_meta`
-- **4 resources**: `speconaut://docs/quickstart`, `speconaut://docs/exit-codes`, `speconaut://docs/scopes`, `speconaut://docs/mcp-guardrails`
+- **16 tools**: `speconaut_whoami`, `speconaut_list_tools`, `speconaut_describe_tool`, `speconaut_list_stores`, `speconaut_list_store_files`, `speconaut_search_store`, `speconaut_get_artifact_meta`, `speconaut_list_jobs`, `speconaut_inspect_job`, `speconaut_memory_context`, `speconaut_ask_store`, `speconaut_run_tool`, `speconaut_enrich_artifact_meta`, `speconaut_memory_create`, `speconaut_memory_append`, `speconaut_memory_snapshot`
+- **5 resources**: `speconaut://docs/quickstart`, `speconaut://docs/exit-codes`, `speconaut://docs/scopes`, `speconaut://docs/mcp-guardrails`, `speconaut://docs/memory-bridge`
 - **2 prompts**: `run-tool-safely`, `search-and-answer-store`
 
 ## Security Design

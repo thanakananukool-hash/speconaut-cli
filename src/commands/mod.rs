@@ -4,6 +4,7 @@ pub mod config;
 pub mod doctor;
 pub mod jobs;
 pub mod mcp;
+pub mod memory;
 pub mod stores;
 pub mod tools;
 pub mod update;
